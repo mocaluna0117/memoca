@@ -194,6 +194,38 @@ describe("last-writer-wins", () => {
     expect(folders[0]!.name).toBe("新しい");
   });
 
+  test("a folder's pin, on a stamp of its own: the newer wins, a rename alongside kept", async () => {
+    const t = setup();
+    await seedUser(t, AUTH_A);
+    const as = t.withIdentity({ subject: AUTH_A });
+
+    await as.mutation(api.sync.push, { deviceId: DEVICE_1, ops: [folderOp("create", "f1")] });
+    let { folders } = await pull(as, { since: 0 });
+    // Not pinned, as one made before folders could be is not.
+    expect(folders[0]!.pinned).toBe(false);
+
+    await as.mutation(api.sync.push, {
+      deviceId: DEVICE_1,
+      ops: [{ kind: "folder", opId: "pin", folderId: "f1", pin: { pinned: true, ts: stamp(3000, DEVICE_1) } }],
+    });
+    await as.mutation(api.sync.push, {
+      deviceId: DEVICE_2,
+      ops: [
+        {
+          kind: "folder",
+          opId: "stale-unpin",
+          folderId: "f1",
+          pin: { pinned: false, ts: stamp(2000, DEVICE_2) },
+          name: { value: "改名", icon: null, ts: stamp(2000, DEVICE_2) },
+        },
+      ],
+    });
+    ({ folders } = await pull(as, { since: 0 }));
+    expect(folders[0]!.pinned).toBe(true);
+    expect(folders[0]!.name).toBe("改名");
+    expect(folders[0]!.ts.pin).toEqual(stamp(3000, DEVICE_1));
+  });
+
   test("a stamp from the future is rejected rather than winning forever", async () => {
     const t = setup();
     await seedUser(t, AUTH_A);

@@ -48,6 +48,11 @@ export function lockedFolderIds(folders: Folder[]): Set<string> {
   return locked;
 }
 
+/** Pinned folders before the others, each in the order they were in. */
+export function pinnedFirst<T extends Pick<Folder, "pinned">>(folders: T[]): T[] {
+  return [...folders.filter((folder) => folder.pinned), ...folders.filter((folder) => !folder.pinned)];
+}
+
 export function buildTree(folders: Folder[]): FolderNode[] {
   const live = folders.filter((f) => !f.purged);
   const trashed = trashedFolderIds(live);
@@ -62,7 +67,7 @@ export function buildTree(folders: Folder[]): FolderNode[] {
   }
 
   const build = (parentId: string | null, depth: number, seen: Set<string>): FolderNode[] =>
-    sortByKey(byParent.get(parentId) ?? [])
+    pinnedFirst(sortByKey(byParent.get(parentId) ?? []))
       .filter((folder) => !seen.has(folder.folderId))
       .map((folder) => {
         const nextSeen = new Set(seen).add(folder.folderId);

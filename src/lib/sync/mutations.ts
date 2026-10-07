@@ -256,6 +256,20 @@ export async function moveFolder(
   }
 }
 
+/** Pins a folder, shown above its siblings in the sidebar, or unpins it. Not Inbox and its kind. */
+export async function setFolderPinned(folderId: string, pinned: boolean): Promise<void> {
+  const database = db();
+  const folder = await database.folders.get(folderId);
+  if (!folder || folder.system !== null || (folder.pinned ?? false) === pinned) return;
+  const { ts } = await now();
+  await database.folders.update(folderId, { pinned, ts: { ...folder.ts, pin: ts } });
+  await enqueue({
+    kind: "folder",
+    entityId: folderId,
+    payload: { kind: "folder", folderId, pin: { pinned, ts } },
+  });
+}
+
 export async function setFolderTrashed(
   folderId: string,
   trashed: boolean,

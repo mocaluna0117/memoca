@@ -39,6 +39,8 @@ export const folderOpV = v.object({
   trash: v.optional(
     v.object({ deletedAt: v.union(v.number(), v.null()), ts: stampV }),
   ),
+  /** Pinned, shown above its siblings, or not. */
+  pin: v.optional(v.object({ pinned: v.boolean(), ts: stampV })),
 });
 
 export const noteOpV = v.object({

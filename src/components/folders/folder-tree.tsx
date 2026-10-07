@@ -83,6 +83,7 @@ import {
   placePinned,
   renameFolder,
   renameNote,
+  setFolderPinned,
   setFolderTrashed,
   setNotePinned,
   setNoteTrashed,
@@ -123,7 +124,7 @@ const rowKey = (row: Row | TopItem) => (row.kind === "folder" ? `f:${row.node.fo
 /**
  * The top level in order: the folders but Inbox (shown first whatever its
  * key) and the notes kept there, one order by their sort keys, a folder
- * first where two are the same.
+ * first where two are the same; the pinned folders before all of them.
  */
 export function topLevelOrder(tree: FolderNode[], notes: Note[]): TopItem[] {
   const items: TopItem[] = [
@@ -132,8 +133,11 @@ export function topLevelOrder(tree: FolderNode[], notes: Note[]): TopItem[] {
       .map((node) => ({ kind: "folder" as const, node, key: node.sortKey })),
     ...notes.map((note) => ({ kind: "note" as const, note, key: note.sortKey })),
   ];
-  return items.sort((a, b) =>
-    a.key < b.key ? -1 : a.key > b.key ? 1 : a.kind === b.kind ? 0 : a.kind === "folder" ? -1 : 1,
+  const pinned = (item: TopItem) => (item.kind === "folder" && item.node.pinned ? 0 : 1);
+  return items.sort(
+    (a, b) =>
+      pinned(a) - pinned(b) ||
+      (a.key < b.key ? -1 : a.key > b.key ? 1 : a.kind === b.kind ? 0 : a.kind === "folder" ? -1 : 1),
   );
 }
 
@@ -693,9 +697,10 @@ export function FolderTree({
       await placeInFolder(note, folderId, index);
       return;
     }
+    // Among those pinned as it is (or not): the pinned are shown first whatever their keys.
     if (row.kind === "folder" && row.node.parentId !== null) {
       const node = row.node;
-      const siblings = siblingsOf(tree, node.folderId);
+      const siblings = siblingsOf(tree, node.folderId).filter((f) => !!f.pinned === !!node.pinned);
       const index = siblings.findIndex((f) => f.folderId === node.folderId);
       const neighbour = siblings[index + direction];
       if (index < 0 || !neighbour) return;
@@ -708,10 +713,12 @@ export function FolderTree({
       await moveFolder(node.folderId, node.parentId, between(before, after));
       return;
     }
-    const index = top.findIndex((item) => rowKey(item) === rowKey(row));
-    const neighbour = top[index + direction];
+    const pinnedRow = (item: Row | TopItem) => item.kind === "folder" && !!item.node.pinned;
+    const group = top.filter((item) => pinnedRow(item) === pinnedRow(row));
+    const index = group.findIndex((item) => rowKey(item) === rowKey(row));
+    const neighbour = group[index + direction];
     if (index < 0 || !neighbour) return;
-    const beyond = top[index + direction * 2];
+    const beyond = group[index + direction * 2];
     const [before, after] =
       direction < 0 ? [beyond?.key ?? null, neighbour.key] : [neighbour.key, beyond?.key ?? null];
     refocusAfterMove(rowKey(row));
@@ -981,6 +988,12 @@ export function FolderTree({
                       open={hasChildren && expanded.has(node.folderId)}
                     />
                     <TruncatedName text={label ?? "無題のフォルダ"} />
+                    {node.pinned ? (
+                      <>
+                        <Pin className="size-3.5 shrink-0 fill-current text-amber-500" aria-hidden />
+                        <span className="sr-only">（ピン留め中）</span>
+                      </>
+                    ) : null}
                     {lockKind !== "none" ? (
                       <span className="sr-only">
                         {lockKind === "own" ? "（ロック中）" : "（親フォルダでロック中）"}
@@ -1073,6 +1086,17 @@ export function FolderTree({
                       >
                         <FolderPlus className="size-4" aria-hidden />
                         サブフォルダを追加
+                      </DropdownMenuItem>
+                    )}
+                    {/* Inbox and its kind are where they are, first. */}
+                    {isSystem ? null : (
+                      <DropdownMenuItem onSelect={() => void setFolderPinned(node.folderId, !node.pinned)}>
+                        {node.pinned ? (
+                          <PinOff className="size-4" aria-hidden />
+                        ) : (
+                          <Pin className="size-4" aria-hidden />
+                        )}
+                        {node.pinned ? t.action.unpin : t.action.pin}
                       </DropdownMenuItem>
                     )}
                     <DropdownMenuItem onSelect={() => openDialog(() => setRenaming(node))}>

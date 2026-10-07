@@ -6,6 +6,8 @@ export type FolderStamps = {
   place: Stamp;
   trash: Stamp;
   lock: Stamp;
+  /** Whether it is pinned. Missing on folders from before they could be. */
+  pin?: Stamp;
 };
 
 export type NoteStamps = {
@@ -28,6 +30,8 @@ export type Folder = {
   icon: string | null;
   sortKey: string;
   locked: boolean;
+  /** Shown above its siblings in the sidebar. Missing on folders from before they could be. */
+  pinned?: boolean;
   /** Inbox, or the folder of templates (see lib/templates); null for any other. */
   system: "inbox" | "templates" | null;
   deletedAt: number | null;

@@ -18,6 +18,8 @@ const folderStamps = v.object({
   place: stamp,
   trash: stamp,
   lock: stamp,
+  /** Whether it is pinned. Optional because folders written before they could be have none. */
+  pin: v.optional(stamp),
 });
 
 const noteStamps = v.object({
@@ -120,6 +122,11 @@ export default defineSchema({
     icon: v.union(v.string(), v.null()),
     sortKey: v.string(),
     locked: v.boolean(),
+    /**
+     * Pinned: shown above its siblings in the sidebar. Missing on folders
+     * from before they could be (not pinned).
+     */
+    pinned: v.optional(v.boolean()),
     /**
      * "inbox" marks the undeletable quick-capture folder, "templates" the
      * one whose notes are the templates new notes are made from. Neither is

@@ -80,6 +80,10 @@ function mergeFolder(local: Folder, remote: RemoteFolder): Folder {
     next.locked = remote.locked;
     next.ts = { ...next.ts, lock: remote.ts.lock };
   }
+  if (isNewer(remote.ts.pin ?? ZERO_STAMP, local.ts.pin ?? ZERO_STAMP)) {
+    next.pinned = remote.pinned;
+    next.ts = { ...next.ts, pin: remote.ts.pin };
+  }
   next.system = remote.system;
   next.purged = remote.purged;
   next.seq = remote.seq;

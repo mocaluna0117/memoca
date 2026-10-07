@@ -244,6 +244,7 @@ export function publicFolder(f: Doc<"folders">) {
     icon: f.icon,
     sortKey: f.sortKey,
     locked: f.locked,
+    pinned: f.pinned ?? false,
     system: systemOf(f),
     deletedAt: f.deletedAt,
     purged: f.purged,
@@ -474,7 +475,7 @@ async function applyFolderOp(
   now: number,
   op: Extract<Op, { kind: "folder" }>,
 ): Promise<OpResult> {
-  if (futureStamp(now, op.name?.ts, op.place?.ts, op.trash?.ts)) {
+  if (futureStamp(now, op.name?.ts, op.place?.ts, op.trash?.ts, op.pin?.ts)) {
     return reject(op.opId, "clockSkew");
   }
   const existing = await getFolder(ctx, session.user._id, op.folderId);
@@ -491,6 +492,7 @@ async function applyFolderOp(
       icon: op.name?.icon ?? null,
       sortKey: op.place?.sortKey ?? op.create.sortKey,
       locked: false,
+      pinned: op.pin?.pinned ?? false,
       system: systemOf(op.create),
       deletedAt: op.trash?.deletedAt ?? null,
       purged: false,
@@ -499,6 +501,7 @@ async function applyFolderOp(
         place: op.place?.ts ?? base,
         trash: op.trash?.ts ?? base,
         lock: base,
+        pin: op.pin?.ts ?? base,
       },
       deviceId,
       seq: seq.next(),
@@ -534,6 +537,11 @@ async function applyFolderOp(
     }
     patch.deletedAt = op.trash.deletedAt;
     ts.trash = op.trash.ts;
+    changed = true;
+  }
+  if (op.pin && isNewer(op.pin.ts, ts.pin ?? { t: 0, d: "" })) {
+    patch.pinned = op.pin.pinned;
+    ts.pin = op.pin.ts;
     changed = true;
   }
 
