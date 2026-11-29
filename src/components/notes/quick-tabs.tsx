@@ -120,6 +120,16 @@ export function QuickTabs({
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  // As a browser's tabs, and VS Code's: shown as it is pressed,
+                  // not once it is let go of. The Mac desktop app's WebKit now
+                  // and then hands a press over after its release (2026-11-30
+                  // record): no click came of it, and a second was needed.
+                  // Not a finger's, which may be scrolling the tabs sideways,
+                  // nor Control's (the menu, on a Mac).
+                  onPointerDown={(event) => {
+                    if (event.button !== 0 || event.pointerType === "touch" || event.ctrlKey) return;
+                    onShow(tab.id);
+                  }}
                   onClick={() => onShow(tab.id)}
                   className="min-w-0 truncate py-1.5 pr-1 pl-2.5 text-left outline-none focus-visible:underline"
                 >

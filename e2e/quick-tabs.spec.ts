@@ -221,3 +221,17 @@ test.describe("the quick note's tabs, on a phone", () => {
     await expect(tabs(page)).toHaveText(["書きかけ", "共有された文"]);
   });
 });
+
+test("a tab pressed is shown at once, with no click after the press", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "a pointer's press, on a computer");
+  await signUp(page);
+  await page.goto("/quick?window=1");
+  await writeQuick(field(page), "一つ目");
+  await newTab(page, "二つ目");
+  await expect(tab(page, "二つ目")).toHaveAttribute("aria-selected", "true");
+  // As the Mac desktop app's WebKit now and then hands a press over after its
+  // release: the press alone, no click to go by.
+  await tab(page, "一つ目").dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+  await expect(tab(page, "一つ目")).toHaveAttribute("aria-selected", "true");
+  await expectQuickText(field(page), "一つ目");
+});

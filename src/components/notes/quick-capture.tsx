@@ -104,7 +104,7 @@ import { moveIntoTodo, takeOutOfTodo } from "@/lib/quick/todo-move";
 import { SHELL_HIDDEN, SHELL_OPEN_TODO, closeQuickWindow, inShell, openNoteInApp } from "@/lib/quick/shell";
 import { guideDid } from "@/lib/guide";
 import { SHARED, holdsShared, joinShared, quickLines } from "@/lib/quick/text";
-import { acquireDoc, flushDoc, releaseDoc } from "@/lib/sync/docs";
+import { acquireDoc, flushDoc, releaseDoc, warmDoc } from "@/lib/sync/docs";
 import { createNote, moveNote } from "@/lib/sync/mutations";
 import { bodyFragment, extractText } from "@/lib/sync/ydoc";
 import type { Folder } from "@/lib/types";
@@ -341,7 +341,17 @@ function Tabbed({
   // The tab asked about before it is closed.
   const [closing, setClosing] = useState<string | null>(null);
 
-  const active = live?.tabs.active || null;
+  // The tab asked for, shown at once: the tabs as kept (live, read again
+  // once the change is stored) catch up a moment later. Waiting for them
+  // took a moment more than the press itself, longer on a busy computer.
+  const [wanted, setWanted] = useState<string | null>(null);
+  const wantedStored = useRef(false);
+  const kept = live?.tabs.active || null;
+  const active = wanted !== null && live?.tabs.ids.includes(wanted) ? wanted : kept;
+  // Caught up, or stored and read as something else (a tab gone meanwhile).
+  useEffect(() => {
+    if (wanted !== null && (kept === wanted || wantedStored.current)) setWanted(null);
+  }, [live, kept, wanted]);
   const tabs: QuickTab[] = (live?.tabs.ids ?? []).map((id) => {
     // The Todo's: written as it is typed, never anything to save.
     if (id === TODO_TAB_ID)
@@ -373,11 +383,22 @@ function Tabbed({
   const moving = () => {
     setShare(null);
     setNotice(null);
+    // One opened or closed: shown as the tabs are kept, not as asked before.
+    setWanted(null);
   };
   const show = (id: string) => {
     if (id === active) return;
     moving();
-    void showTab(userKey, id);
+    setWanted(id);
+    wantedStored.current = false;
+    // Its writing read from storage from now, while the tab is drawn.
+    if (id !== TODO_TAB_ID) warmDoc(id);
+    void showTab(userKey, id).then(
+      () => {
+        wantedStored.current = true;
+      },
+      () => setWanted(null),
+    );
   };
   const open = () => {
     moving();
@@ -396,6 +417,7 @@ function Tabbed({
     const clicked = () => {
       setShare(null);
       setNotice(null);
+      setWanted(null);
       void openTodoTab(userKey);
     };
     window.addEventListener(SHELL_OPEN_TODO, clicked);
@@ -425,7 +447,8 @@ function Tabbed({
   // listener is not taken off and put back on each render.
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     const ids = live?.tabs.ids ?? [];
-    const shown = live?.tabs.active;
+    // The tab shown, though the tabs as kept may not have caught up yet.
+    const shown = active ?? undefined;
     const mod = event.metaKey || event.ctrlKey;
     if (mod && !event.shiftKey && event.key.toLowerCase() === "t") {
       event.preventDefault();
