@@ -31,6 +31,12 @@ import { layerOpen } from "@/lib/ui/unstick-pointer";
  * again. Of a plain field, how long its text is, where its selection is, and
  * whether it is read-only; and when the window or the field had the focus.
  *
+ * And copies: copied from the quick note, text pasted from a page in dark
+ * mode went to Gmail grey, Memoca's HTML without its colours never written
+ * to the clipboard, though its plain text was. Of each copy and cut, what
+ * each part of the page wrote and read there, by format, length and kind,
+ * and from where (its stack); what it held at the end; and errors thrown.
+ *
  * Kept only when asked for: ⌘⌥⇧I starts the record, and pressed again copies
  * it and stops it; with localStorage's memoca:ime-trace set to 1 it is kept
  * from the page's load. Until it is asked for, nothing of this runs on a key
@@ -57,6 +63,34 @@ let sink: ((entry: Entry) => void) | null = null;
 /** An entry from the editor's own parts (ime-commit, stray-selection), when the record is kept. */
 export function traceIme(entry: Entry) {
   sink?.(entry);
+}
+
+/**
+ * What is written to the clipboard or read from it, by count and kind only:
+ * how long, whether it holds colours (inline, or a block's), BlockNote's
+ * mark of an empty line, or Markdown's break of a line. None of its text.
+ */
+export function clipValue(value: string, prefix = ""): Entry {
+  return {
+    [`${prefix}len`]: value.length,
+    [`${prefix}colour`]: /color|background|data-text-color/i.test(value),
+    [`${prefix}emptyMark`]: value.includes("￼"),
+    [`${prefix}breakMark`]: /\\\n/.test(value),
+  };
+}
+
+/**
+ * Where a call came from: the frames of its stack past the recorder's own
+ * (`skip` of them), each as its file and place, the site's address left out.
+ */
+export function callerOf(stack: string | undefined, skip: number): string {
+  return (stack ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && line !== "Error")
+    .slice(skip, skip + 4)
+    .map((line) => line.replace(/https?:\/\/[^/\s)]+\/(?:_next\/static\/chunks\/)?/g, ""))
+    .join(" < ");
 }
 
 type SomeProp = (name: string, f?: (prop: unknown) => unknown) => unknown;
@@ -404,6 +438,8 @@ export function startImeTrace({
     "dblclick",
     "contextmenu",
     "visibilitychange",
+    "copy",
+    "cut",
   ];
   // The window's own: put away and brought out by the desktop shell.
   const windowTypes = ["focus", "blur", "pageshow", "pagehide", SHELL_HIDDEN];
@@ -422,6 +458,66 @@ export function startImeTrace({
     if (event.target === window) push({ type: `window:${event.type}`, ...where() });
   };
 
+  // A copy or cut, and what each part of the page wrote to the clipboard for
+  // it: copied from the quick note, text pasted from a page in dark mode
+  // went to Gmail grey, Memoca's taking the colours out never written,
+  // though its plain text was (2026-11-29). Each write and read, by format,
+  // count and kind (clipValue) and by who made it (its stack); what the
+  // clipboard held once every handler had run (on the way back up, at the
+  // window); and any error thrown meanwhile.
+  let unwrapClipboard = () => {};
+  const wrapClipboard = () => {
+    if (typeof DataTransfer === "undefined") return;
+    const proto = DataTransfer.prototype;
+    const { setData, getData, clearData } = proto;
+    proto.setData = function (this: DataTransfer, format: string, data: string) {
+      push({ type: "clip:set", format, ...clipValue(String(data)), from: callerOf(new Error().stack, 1) });
+      return setData.call(this, format, data);
+    };
+    proto.getData = function (this: DataTransfer, format: string) {
+      const value = getData.call(this, format);
+      push({ type: "clip:get", format, ...clipValue(value), from: callerOf(new Error().stack, 1) });
+      return value;
+    };
+    proto.clearData = function (this: DataTransfer, format?: string) {
+      push({ type: "clip:clear", format: format ?? null, from: callerOf(new Error().stack, 1) });
+      return clearData.call(this, format);
+    };
+    unwrapClipboard = () => {
+      proto.setData = setData;
+      proto.getData = getData;
+      proto.clearData = clearData;
+    };
+    // What the clipboard holds at the end, read with the page's own getData.
+    onClipEnd = (event: Event) => {
+      const data = (event as ClipboardEvent).clipboardData;
+      const read = (format: string) => (data ? getData.call(data, format) : "");
+      push({
+        type: "clip:end",
+        of: event.type,
+        prevented: event.defaultPrevented,
+        target: short(event.target as globalThis.Node | null),
+        formats: data ? Array.from(data.types).join(",") : null,
+        ...clipValue(read("text/html"), "html."),
+        ...clipValue(read("text/plain"), "text."),
+      });
+    };
+  };
+  let onClipEnd: (event: Event) => void = () => {};
+  const onError = (event: Event) => {
+    if (event instanceof ErrorEvent) {
+      push({
+        type: "error",
+        message: event.message,
+        at: callerOf(`${event.filename}:${event.lineno}:${event.colno}`, 0),
+        stack: callerOf((event.error as Error | undefined)?.stack, 0),
+      });
+    } else {
+      const reason = (event as PromiseRejectionEvent).reason as Error | undefined;
+      push({ type: "rejection", message: String(reason?.message ?? reason), stack: callerOf(reason?.stack, 0) });
+    }
+  };
+
   /** Starts the record, afresh. */
   const begin = () => {
     if (recording) return;
@@ -431,6 +527,10 @@ export function startImeTrace({
     sink = push;
     for (const type of types) document.addEventListener(type, record, true);
     for (const type of windowTypes) window.addEventListener(type, onWindow, true);
+    wrapClipboard();
+    for (const type of ["copy", "cut"]) window.addEventListener(type, onClipEnd);
+    window.addEventListener("error", onError);
+    window.addEventListener("unhandledrejection", onError);
     watching = setInterval(watch, 1000);
     lastBeat = performance.now();
     beat = setInterval(onBeat, BEAT_MS);
@@ -453,6 +553,11 @@ export function startImeTrace({
     watchedDom = null;
     for (const type of types) document.removeEventListener(type, record, true);
     for (const type of windowTypes) window.removeEventListener(type, onWindow, true);
+    for (const type of ["copy", "cut"]) window.removeEventListener(type, onClipEnd);
+    window.removeEventListener("error", onError);
+    window.removeEventListener("unhandledrejection", onError);
+    unwrapClipboard();
+    unwrapClipboard = () => {};
   };
 
   // ⌘⌥⇧I starts the record; kept already, it is copied, and stopped once

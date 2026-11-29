@@ -165,3 +165,90 @@ describe("the input record, in the Mac desktop app", () => {
     expect(onStarted).not.toHaveBeenCalled();
   });
 });
+
+/** A clipboard as a copy event hands one over (jsdom has none). */
+class FakeDataTransfer {
+  private data = new Map<string, string>();
+  get types() {
+    return [...this.data.keys()];
+  }
+  setData(format: string, value: string) {
+    this.data.set(format, value);
+  }
+  getData(format: string) {
+    return this.data.get(format) ?? "";
+  }
+  clearData() {
+    this.data.clear();
+  }
+}
+
+describe("the input record, of a copy", () => {
+  const globals = globalThis as { DataTransfer?: unknown };
+  const before = globals.DataTransfer;
+  beforeEach(() => {
+    globals.DataTransfer = FakeDataTransfer;
+  });
+  afterEach(() => {
+    globals.DataTransfer = before;
+  });
+
+  /** A copy in the field, the page's handlers writing as BlockNote and Memoca's own do. */
+  const copy = () => {
+    const data = new FakeDataTransfer();
+    const event = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: data });
+    field.dispatchEvent(event);
+    return data;
+  };
+
+  test("what each handler wrote and read, by count and kind and from where, and what it held at the end: none of the text", async () => {
+    const page = (event: Event) => {
+      const data = (event as ClipboardEvent).clipboardData!;
+      event.preventDefault();
+      data.setData("text/html", '<p style="color: rgb(204, 204, 204)">秘密の文</p>');
+      data.setData("text/plain", "秘密の文\\\nつづき");
+      data.getData("text/html");
+    };
+    field.addEventListener("copy", page);
+    start();
+    toggle();
+    const data = copy();
+    toggle();
+    field.removeEventListener("copy", page);
+
+    const text = await copied();
+    expect(text).not.toContain("秘密");
+    const entries = await entriesCopied();
+    const set = entries.filter((entry) => entry.type === "clip:set");
+    expect(set.map((entry) => [entry.format, entry.colour, entry.breakMark])).toEqual([
+      ["text/html", true, false],
+      ["text/plain", false, true],
+    ]);
+    expect(String(set[0]!.from)).not.toBe("");
+    expect(entries.some((entry) => entry.type === "clip:get" && entry.format === "text/html")).toBe(true);
+    expect(entries.find((entry) => entry.type === "clip:end")).toMatchObject({
+      of: "copy",
+      prevented: true,
+      formats: "text/html,text/plain",
+      "html.colour": true,
+      "text.breakMark": true,
+    });
+    // The page's own: put back as it stopped.
+    expect(DataTransfer.prototype.setData).toBe(FakeDataTransfer.prototype.setData);
+    expect(data.getData("text/plain")).toBe("秘密の文\\\nつづき");
+  });
+
+  test("an error thrown meanwhile, with where", async () => {
+    start();
+    toggle();
+    window.dispatchEvent(
+      new ErrorEvent("error", { message: "x is not a function", filename: "https://memoca-app.vercel.app/_next/static/chunks/a.js", lineno: 1, colno: 99 }),
+    );
+    toggle();
+    expect((await entriesCopied()).find((entry) => entry.type === "error")).toMatchObject({
+      message: "x is not a function",
+      at: "a.js:1:99",
+    });
+  });
+});
