@@ -144,3 +144,82 @@ test("copied as a closed toggle's line or as blocks chosen whole: no OBJ either"
   expect(html).not.toContain(MARK);
   expect(html).toContain("<p><br></p>");
 });
+
+/** A clipboard that keeps every write, in order. */
+function countingClipboard() {
+  const writes: [string, string][] = [];
+  const data = new Map<string, string>();
+  return {
+    writes,
+    data,
+    transfer: {
+      setData: (type: string, value: string) => {
+        writes.push([type, value]);
+        data.set(type, value);
+      },
+      getData: (type: string) => data.get(type) ?? "",
+      clearData: () => data.clear(),
+    } as unknown as DataTransfer,
+  };
+}
+
+test("a copy writes each format once, before BlockNote: its HTML, colours and all, is never written to be written over", async () => {
+  const { editor, view, host } = mounted();
+  const box = document.createElement("div");
+  document.body.append(box);
+  const root = createRoot(box);
+  await act(async () => root.render(createElement(Hook, { editor })));
+  cleanup = () => {
+    act(() => root.unmount());
+    editor.unmount();
+    host.remove();
+    box.remove();
+  };
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1)));
+
+  const { writes, transfer } = countingClipboard();
+  const event = new Event("copy", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: transfer });
+  view.dom.dispatchEvent(event);
+
+  expect(event.defaultPrevented).toBe(true);
+  expect(writes.map(([type]) => type)).toEqual(["blocknote/html", "text/html", "text/plain"]);
+  const html = writes.find(([type]) => type === "text/html")![1];
+  expect(html).not.toMatch(/color/);
+  expect(html).toContain("<p><br></p>");
+  // Memoca's own, for a note to paste: as BlockNote writes it, colours kept.
+  expect(writes[0]![1]).toContain('data-text-color="rgb(204, 204, 204)"');
+  expect(writes.find(([type]) => type === "text/plain")![1]).toBe("\nエリクソン・ジャパン株式会社\n\nお世話になっております。");
+});
+
+test("a cut writes as a copy does, and takes what was selected", async () => {
+  const { editor, view, host } = mounted();
+  const box = document.createElement("div");
+  document.body.append(box);
+  const root = createRoot(box);
+  await act(async () => root.render(createElement(Hook, { editor })));
+  cleanup = () => {
+    act(() => root.unmount());
+    editor.unmount();
+    host.remove();
+    box.remove();
+  };
+  // The second line's text.
+  let from = 0;
+  view.state.doc.descendants((node, pos) => {
+    if (node.isText && node.text === "エリクソン・ジャパン株式会社") from = pos;
+  });
+  const to = from + "エリクソン・ジャパン株式会社".length;
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+
+  const { writes, transfer } = countingClipboard();
+  const event = new Event("cut", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: transfer });
+  view.dom.dispatchEvent(event);
+
+  expect(writes.filter(([type]) => type === "text/html")).toHaveLength(1);
+  expect(writes.find(([type]) => type === "text/plain")![1]).toBe("エリクソン・ジャパン株式会社");
+  expect(editor.document.map((block) => (block.content as { text?: string }[]).map((part) => part.text).join(""))).not.toContain(
+    "エリクソン・ジャパン株式会社",
+  );
+});

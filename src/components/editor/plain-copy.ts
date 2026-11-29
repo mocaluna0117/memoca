@@ -24,18 +24,35 @@ import {
 import { forThisSystem, plainTextBetween, plainTextOf } from "@/lib/plain-text";
 
 /**
+ * Whether the page's selection ends in something not to be edited (an
+ * image's caption, say): a copy BlockNote leaves to the browser, and so
+ * does Memoca.
+ */
+function inUneditable(): boolean {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return false;
+  for (let node: globalThis.Node | null = selection.focusNode; node; node = node.parentElement) {
+    if (node instanceof HTMLElement && node.getAttribute("contenteditable") === "false") return true;
+  }
+  return false;
+}
+
+/**
  * Copying or cutting from a note gives apps that take plain text the text as
  * it reads (src/lib/plain-text.ts), in place of the Markdown BlockNote puts
- * there. What a note or a rich-text app pastes, BlockNote's HTML, is left as
- * it is, but for the colours it writes inline (colors.ts): pasted into
- * Gmail, text taken from a page in dark mode came out white on black; and
- * for its mark of an empty line, which Gmail drew as "OBJ"
- * (html-for-other-apps.ts).
+ * there. What a note or a rich-text app pastes, BlockNote's HTML, is as
+ * BlockNote writes it, but for the colours it writes inline (colors.ts):
+ * pasted into Gmail, text taken from a page in dark mode came out white on
+ * black, or grey; and for its mark of an empty line, which Gmail drew as
+ * "OBJ" (html-for-other-apps.ts).
  *
- * The text is read before the editor handles the event (on the way down),
- * which for a cut takes the selection away, and written after it (on the way
- * back up), over what it wrote. Listened for on the document: the editor's
- * view is made after this component's first render, and may be made again.
+ * The copy is written here, on its way down, before the editor sees it,
+ * each format once, and kept from BlockNote: an HTML written over BlockNote's
+ * afterwards did not reach the Mac desktop app's clipboard. What is still
+ * left to BlockNote (images copied alone, in a browser that takes them along)
+ * is gone over on the way back up, its text written over. Listened for on
+ * the document: the editor's view is made after this component's first
+ * render, and may be made again.
  *
  * Images copied alone are put on the clipboard as images, for other apps to
  * paste, and known again when pasted back into Memoca (see copy-image.ts):
@@ -164,7 +181,25 @@ export function usePlainTextCopy(
           text = null;
         }
         putImageOnClipboard(image);
+        return;
       }
+      // Anything else: written here, each format once, as BlockNote would
+      // write it but for the plain text and the HTML for other apps, and
+      // kept from BlockNote. Its HTML written over afterwards (in `write`)
+      // did not reach the clipboard in the Mac desktop app: WebKit cleans
+      // each HTML written (sanitizeMarkup) for the system's clipboard, and
+      // there, though the page read the new one back, the system's kept the
+      // first, BlockNote's, colours and all (2026-11-30 record).
+      if (!data || inUneditable()) return;
+      const { clipboardHTML, externalHTML } = selectedFragmentToHTML(view, editor);
+      data.clearData();
+      data.setData("blocknote/html", clipboardHTML);
+      data.setData("text/html", htmlForOtherApps(externalHTML));
+      data.setData("text/plain", forThisSystem(text));
+      text = null;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.type === "cut" && view.editable) view.dispatch(view.state.tr.deleteSelection());
     };
     const write = (event: ClipboardEvent) => {
       // The editor wrote the clipboard (and so stopped the browser's own copy).
