@@ -1,0 +1,51 @@
+diff --git a/dist/cjs/browser/sync/authentication_manager.js b/dist/cjs/browser/sync/authentication_manager.js
+index e29bd03f611da1128cdf6998f3b85e791ca3b435..a7d175278159dbe056e816d94c18f20495c26b6e 100644
+--- a/dist/cjs/browser/sync/authentication_manager.js
++++ b/dist/cjs/browser/sync/authentication_manager.js
+@@ -99,6 +99,12 @@ class AuthenticationManager {
+     }
+     this._logVerbose("resuming WS after auth token fetch");
+     this.resumeSocket();
++    // memoca: a reauthentication (tryToReauthenticate) under way when this
++    // config was set stopped the socket, and, its token now from an outdated
++    // config, returned without restarting it; resume() does nothing for a
++    // stopped socket. Restarted here, with the token just set (a no-op unless
++    // stopped). Without it the client stayed offline for good.
++    this.tryRestartSocket();
+   }
+   onTransition(serverMessage) {
+     if (!this.syncState.isCurrentOrNewerAuthVersion(
+diff --git a/dist/esm/browser/sync/authentication_manager.js b/dist/esm/browser/sync/authentication_manager.js
+index 3a1353a9f51cbb6ec7d746bbcb66a4a4171c1595..4990d797a61005ff32eeb540a00c6944bfabff6c 100644
+--- a/dist/esm/browser/sync/authentication_manager.js
++++ b/dist/esm/browser/sync/authentication_manager.js
+@@ -78,6 +78,12 @@ export class AuthenticationManager {
+     }
+     this._logVerbose("resuming WS after auth token fetch");
+     this.resumeSocket();
++    // memoca: a reauthentication (tryToReauthenticate) under way when this
++    // config was set stopped the socket, and, its token now from an outdated
++    // config, returned without restarting it; resume() does nothing for a
++    // stopped socket. Restarted here, with the token just set (a no-op unless
++    // stopped). Without it the client stayed offline for good.
++    this.tryRestartSocket();
+   }
+   onTransition(serverMessage) {
+     if (!this.syncState.isCurrentOrNewerAuthVersion(
+diff --git a/src/browser/sync/authentication_manager.ts b/src/browser/sync/authentication_manager.ts
+index a33fa699c3181823d19ae7e6bdbe6b702405455d..4884a4f711ea520f96d428e95218bb610a518520 100644
+--- a/src/browser/sync/authentication_manager.ts
++++ b/src/browser/sync/authentication_manager.ts
+@@ -183,6 +183,12 @@ export class AuthenticationManager {
+     }
+     this._logVerbose("resuming WS after auth token fetch");
+     this.resumeSocket();
++    // memoca: a reauthentication (tryToReauthenticate) under way when this
++    // config was set stopped the socket, and, its token now from an outdated
++    // config, returned without restarting it; resume() does nothing for a
++    // stopped socket. Restarted here, with the token just set (a no-op unless
++    // stopped). Without it the client stayed offline for good.
++    this.tryRestartSocket();
+   }
+ 
+   onTransition(serverMessage: Transition) {
