@@ -13,7 +13,7 @@ import {
   rememberImageCopy,
   stitch,
 } from "@/components/editor/copy-image";
-import { withoutColors } from "@/components/editor/colors";
+import { htmlForOtherApps } from "@/components/editor/html-for-other-apps";
 import { clipboardFor, copyRange, cutRange, isOpenOnScreen } from "@/components/editor/toggles";
 import {
   blockSelectKey,
@@ -28,7 +28,9 @@ import { forThisSystem, plainTextBetween, plainTextOf } from "@/lib/plain-text";
  * it reads (src/lib/plain-text.ts), in place of the Markdown BlockNote puts
  * there. What a note or a rich-text app pastes, BlockNote's HTML, is left as
  * it is, but for the colours it writes inline (colors.ts): pasted into
- * Gmail, text taken from a page in dark mode came out white on black.
+ * Gmail, text taken from a page in dark mode came out white on black; and
+ * for its mark of an empty line, which Gmail drew as "OBJ"
+ * (html-for-other-apps.ts).
  *
  * The text is read before the editor handles the event (on the way down),
  * which for a cut takes the selection away, and written after it (on the way
@@ -170,11 +172,12 @@ export function usePlainTextCopy(
       if (text !== null && event.defaultPrevented) {
         event.clipboardData?.setData("text/plain", forThisSystem(text));
       }
-      // Its HTML for other apps, without the colours it wrote inline (colors.ts).
+      // Its HTML for other apps, without the colours it wrote inline
+      // (colors.ts), nor its mark of an empty line (html-for-other-apps.ts).
       if (event.defaultPrevented && inEditor(event)) {
         const html = event.clipboardData?.getData("text/html");
         if (html) {
-          const plain = withoutColors(html);
+          const plain = htmlForOtherApps(html);
           if (plain !== html) event.clipboardData?.setData("text/html", plain);
         }
       }

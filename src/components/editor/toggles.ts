@@ -15,7 +15,7 @@ import {
 } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { detectEdgePosition, multiColumnDropCursor } from "@blocknote/xl-multi-column";
-import { withoutColors } from "@/components/editor/colors";
+import { htmlForOtherApps } from "@/components/editor/html-for-other-apps";
 import { uncover } from "@/components/editor/stuck-toggles";
 
 /**
@@ -248,8 +248,9 @@ export function clipboardFor(
   const state = Object.create(view.state, { selection: { value: selection } }) as EditorState;
   const reading = Object.create(view, { state: { value: state } }) as EditorView;
   const html = selectedFragmentToHTML(reading, editor);
-  // For other apps: no colours (see colors.ts).
-  return { ...html, externalHTML: withoutColors(html.externalHTML) };
+  // For other apps: no colours, nor BlockNote's mark of an empty line (see
+  // html-for-other-apps.ts).
+  return { ...html, externalHTML: htmlForOtherApps(html.externalHTML) };
 }
 
 /** Whether a toggle's children are shown, as its button has them on the screen. */
