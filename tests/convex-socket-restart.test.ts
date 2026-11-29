@@ -178,4 +178,62 @@ describe("the Convex client's socket, its token refused", () => {
     const signIn = next.sent.find((message) => message.type === "Authenticate");
     expect(JSON.stringify(signIn)).toContain(jwt("new").split(".")[1]!.slice(0, 20));
   });
+
+  test("the new way handing back the token just refused, as the app's does when not asked for a new one: refused once more, then signed in with a new one, and settled", async () => {
+    const convex = makeClient();
+    const noop = () => {};
+    const forced = later();
+    convex.setAuth(async (args) => (args?.forceRefreshToken ? forced.promise : jwt("old")), noop);
+    await settle();
+    sockets[0]!.open();
+    await settle();
+    const refuse = (socket: FakeSocket) => {
+      const authenticate = socket.sent.findLast((message) => message.type === "Authenticate")!;
+      socket.receive({
+        type: "AuthError",
+        error: "token expired",
+        baseVersion: authenticate.baseVersion,
+        authUpdateAttempted: true,
+      });
+    };
+    refuse(sockets[0]!);
+    await settle();
+
+    // The app's hook: the last token had (the one refused) when Convex does
+    // not ask for a new one, a new one when it does.
+    let asked = 0;
+    convex.setAuth(async (args) => {
+      if (!args?.forceRefreshToken) return jwt("old");
+      asked += 1;
+      return jwt(`fresh-${asked}`);
+    }, noop);
+    await settle();
+    forced.give(jwt("forced"));
+    await settle();
+
+    // Opened again with the token refused: refused once more.
+    const second = sockets.at(-1)!;
+    expect(sockets).toHaveLength(2);
+    second.open();
+    await settle();
+    expect(JSON.stringify(second.sent.findLast((m) => m.type === "Authenticate"))).toContain(
+      jwt("old").split(".")[1]!.slice(0, 20),
+    );
+    refuse(second);
+    await settle();
+    await settle();
+
+    // Then once more, with a new token, and no further.
+    expect(asked).toBe(1);
+    expect(sockets).toHaveLength(3);
+    const third = sockets[2]!;
+    third.open();
+    await settle();
+    expect(JSON.stringify(third.sent.findLast((m) => m.type === "Authenticate"))).toContain(
+      jwt("fresh-1").split(".")[1]!.slice(0, 20),
+    );
+    await settle();
+    expect(sockets).toHaveLength(3);
+    expect(convex.connectionState().isWebSocketConnected).toBe(true);
+  });
 });
