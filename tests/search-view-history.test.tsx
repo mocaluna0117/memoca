@@ -30,6 +30,7 @@ import { forgetSearchHistory, rememberSearch, searchHistory } from "@/lib/search
 
 const hit: SearchHit = {
   noteId: "n1",
+  folderId: null,
   title: "買い物リスト",
   locked: false,
   folderName: "",
@@ -120,5 +121,24 @@ describe("recent searches on the search page", () => {
     await act(async () => button("すべて消す")!.click());
     expect(searchHistory()).toEqual([]);
     expect(host.textContent).not.toContain("最近の検索");
+  });
+});
+
+describe("a note opened from the search page", () => {
+  test("opens in its folder where the sidebar shows notes in their folders: no list of all notes beside it", async () => {
+    h.hits = [{ ...hit, folderId: "f1", folderName: "仕事" }];
+    await render();
+    await type("買い物");
+    await act(async () => [...host.querySelectorAll("button")].find((each) => each.textContent?.includes("買い物リスト"))!.click());
+    expect(h.navigate).toHaveBeenCalledWith({ folderId: "f1", pinned: false, noteId: "n1" });
+  });
+
+  test("among all notes, in the list, where the sidebar shows a folder's notes in a list beside it", async () => {
+    localStorage.setItem("memoca:sidebar-mode", "list");
+    h.hits = [{ ...hit, folderId: "f1", folderName: "仕事" }];
+    await render();
+    await type("買い物");
+    await act(async () => [...host.querySelectorAll("button")].find((each) => each.textContent?.includes("買い物リスト"))!.click());
+    expect(h.navigate).toHaveBeenCalledWith({ folderId: null, pinned: false, noteId: "n1" });
   });
 });

@@ -25,6 +25,8 @@ export type Indexed = {
 
 export type SearchHit = {
   noteId: string;
+  /** The folder it is in, opened with it where the sidebar shows notes in their folders. */
+  folderId: string | null;
   title: string;
   locked: boolean;
   folderName: string;
@@ -168,6 +170,7 @@ export function search(index: Indexed[], query: string, limit = 50): SearchHit[]
       score,
       hit: {
         noteId: row.noteId,
+        folderId: row.folderId,
         title: row.title,
         locked: row.locked,
         folderName: row.folderName,

@@ -23,6 +23,7 @@ import { useLockActions } from "@/components/vault/use-lock-actions";
 import { useSearch } from "@/lib/hooks/use-search";
 import { lockedSearchNote } from "@/lib/search/rows";
 import { actionsFor } from "@/lib/search/palette-actions";
+import { useSidebarMode } from "@/lib/hooks/use-sidebar-mode";
 import { useWorkspace } from "@/lib/hooks/workspace";
 import { useGoTo } from "@/lib/hooks/use-go-to";
 import { createFolder, setNotePinned } from "@/lib/sync/mutations";
@@ -40,6 +41,7 @@ export function CommandPalette() {
   const goTo = useGoTo();
   const openQuickNote = useOpenQuickNote();
   const { selection, navigate } = useWorkspace();
+  const [sidebarMode] = useSidebarMode();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   // The index is every note on the device: built only while the palette is open.
@@ -90,7 +92,17 @@ export function CommandPalette() {
                   <CommandItem
                     key={hit.noteId}
                     value={hit.noteId}
-                    onSelect={() => run(() => navigate({ noteId: hit.noteId }))}
+                    onSelect={() =>
+                      run(() =>
+                        // In its folder, where the sidebar shows notes in theirs
+                        // (as one opened from there is): no list beside it.
+                        navigate(
+                          sidebarMode === "explorer"
+                            ? { folderId: hit.folderId, pinned: false, noteId: hit.noteId }
+                            : { noteId: hit.noteId },
+                        ),
+                      )
+                    }
                   >
                     {hit.locked ? <Lock className="size-4 opacity-70" aria-hidden /> : null}
                     <NoteName hit={hit} className="min-w-0 flex-1 truncate" />

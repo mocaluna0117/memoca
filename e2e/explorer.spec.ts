@@ -287,6 +287,22 @@ test.describe("folders' notes in the sidebar", () => {
     await expect.poll(names).toEqual(["あ", "い", "う"]);
   });
 
+  test("a note opened from the search page is shown in its folder, with no list beside", async ({ page }) => {
+    test.skip(test.info().project.name !== "desktop", "the sidebar beside the note");
+    await newFolder(page, "仕事");
+    await newNoteIn(page, "仕事", "議事録");
+    await folderRow(page, "仕事").click();
+    await expect(treeNote(page, "議事録")).toBeHidden();
+
+    await page.goto("/app/search");
+    await page.getByLabel("検索", { exact: true }).fill("議事録");
+    await page.getByRole("button", { name: /議事録/ }).first().click();
+    await expect(page.getByLabel("メモのタイトル")).toHaveValue("議事録");
+    // In its folder, opened for it, as one opened from the tree; not among all notes.
+    await expect(treeNote(page, "議事録")).toBeVisible();
+    await expect(page.locator("#note-list-pane")).toBeHidden();
+  });
+
   test("all notes are still a list beside the sidebar", async ({ page }) => {
     test.skip(test.info().project.name !== "desktop", "the list beside the sidebar");
     await newFolder(page, "趣味");

@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
 import { useSearch } from "@/lib/hooks/use-search";
+import { useSidebarMode } from "@/lib/hooks/use-sidebar-mode";
 import { useWorkspace } from "@/lib/hooks/workspace";
 import { useYomi } from "@/lib/hooks/use-yomi";
 import {
@@ -49,6 +50,7 @@ const NO_HISTORY: readonly string[] = [];
 
 export default function SearchView() {
   const { navigate } = useWorkspace();
+  const [sidebarMode] = useSidebarMode();
   const [query, setQuery] = useState("");
   const field = useRef<HTMLInputElement>(null);
   // The searches made last on this device (lib/search/history), offered while the field is empty.
@@ -210,7 +212,14 @@ export default function SearchView() {
                   onClick={() => {
                     // This search kept, as one made.
                     rememberSearch(query);
-                    navigate({ folderId: null, pinned: false, noteId: hit.noteId });
+                    // In its folder, where the sidebar shows notes in theirs, as
+                    // one opened from there is: shown in it, no list beside it.
+                    // Otherwise among all notes, in the list.
+                    navigate({
+                      folderId: sidebarMode === "explorer" ? hit.folderId : null,
+                      pinned: false,
+                      noteId: hit.noteId,
+                    });
                   }}
                   className="hover:bg-accent/50 flex w-full flex-col gap-1 px-1 py-3 text-left"
                 >
