@@ -39,6 +39,7 @@ import { linesBelow } from "@/components/editor/line-below";
 import { listKeys } from "@/components/editor/list-keys";
 import { InlineBlockBar } from "@/components/editor/mobile-block-toolbar";
 import { pasteLink } from "@/components/editor/paste-link";
+import { pasteKeepingLineBreaks } from "@/components/editor/paste-line-breaks";
 import { DISABLED_EXTENSIONS, quoteShortcuts } from "@/components/editor/quotes";
 import { mediaKeys } from "@/components/editor/select-media";
 import { DICTIONARY, SCHEMA } from "@/components/editor/schema";
@@ -187,13 +188,18 @@ export const QuickEditor = memo(function QuickEditor({
         },
         resolveFileUrl: (url: string) => latest.current.shown(url),
         // Files where they are pasted, as into a note (BlockNote's own, with
-        // the upload above); text into the editor, a link as one.
+        // the upload above); text into the editor, a link as one, and line
+        // breaks a page wrote as newlines kept (see paste-line-breaks.ts).
         pasteHandler: ({ event, editor: pasting, defaultPasteHandler }) => {
           if ((event.clipboardData?.files.length ?? 0) > 0) {
             latest.current.begin();
             return defaultPasteHandler();
           }
-          return pasteLink(event, pasting as unknown as BlockNoteEditor) || defaultPasteHandler();
+          return (
+            pasteLink(event, pasting as unknown as BlockNoteEditor) ||
+            pasteKeepingLineBreaks(event, pasting as unknown as BlockNoteEditor) ||
+            defaultPasteHandler()
+          );
         },
       }),
     [doc],

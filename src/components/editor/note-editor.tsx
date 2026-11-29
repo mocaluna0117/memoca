@@ -55,6 +55,7 @@ import { bodyFragment } from "@/lib/sync/ydoc";
 import { usePlainTextCopy } from "@/components/editor/plain-copy";
 import { pasteOwnImage } from "@/components/editor/copy-image";
 import { pasteLink } from "@/components/editor/paste-link";
+import { pasteKeepingLineBreaks } from "@/components/editor/paste-line-breaks";
 import { pasteMarkingUnreadableImages } from "@/components/editor/unreadable-images";
 import { paintFrame, settleRefusedBlock, showUploadPreview } from "@/components/editor/upload-preview";
 import { dragHandle } from "@/components/editor/drag-handle";
@@ -325,11 +326,13 @@ function EditorSurface({
           sideMenuAwayOnInput(),
         ],
         dropCursor: { hooks: { computeDropPosition } },
-        // An image Memoca copied alone, pasted back as the block it was; and
-        // images that cannot be read (Notion's) marked by a line in their place.
+        // An image Memoca copied alone, pasted back as the block it was; line
+        // breaks a page wrote as newlines kept (pasted again, through these);
+        // and images that cannot be read (Notion's) marked by a line in their place.
         pasteHandler: ({ event, editor: pasting, defaultPasteHandler }) =>
           pasteLink(event, pasting as unknown as BlockNoteEditor) ||
           pasteOwnImage(event, pasting as unknown as BlockNoteEditor) ||
+          pasteKeepingLineBreaks(event, pasting as unknown as BlockNoteEditor) ||
           pasteMarkingUnreadableImages(event, pasting as unknown as BlockNoteEditor) ||
           defaultPasteHandler(),
       }),
