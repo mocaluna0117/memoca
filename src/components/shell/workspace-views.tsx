@@ -14,6 +14,7 @@ const LOADERS = {
   settings: () => import("@/components/views/settings-view"),
   news: () => import("@/components/views/news-view"),
   help: () => import("@/components/views/help-view"),
+  contact: () => import("@/components/views/contact-view"),
   admin: () => import("@/components/views/admin-view"),
 } satisfies Record<Exclude<WorkspaceView, "">, Loader>;
 
@@ -49,6 +50,7 @@ const VIEWS: Record<WorkspaceView, ComponentType> = {
   settings: LAZY.settings.View,
   news: LAZY.news.View,
   help: LAZY.help.View,
+  contact: LAZY.contact.View,
   admin: LAZY.admin.View,
 };
 

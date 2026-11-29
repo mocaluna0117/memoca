@@ -6,7 +6,7 @@
  * is far (the server answers from the US), and every one of them is drawn
  * from this device's data anyway.
  */
-export const WORKSPACE_VIEWS = ["search", "trash", "settings", "news", "help", "admin"] as const;
+export const WORKSPACE_VIEWS = ["search", "trash", "settings", "news", "help", "contact", "admin"] as const;
 export type WorkspaceView = "" | (typeof WORKSPACE_VIEWS)[number];
 
 /** Which of the workspace's pages an address is: "" the notes, null none of them. */

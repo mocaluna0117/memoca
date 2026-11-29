@@ -18,6 +18,7 @@ import {
   Loader2,
   type LucideIcon,
   Megaphone,
+  MessageSquare,
   Menu,
   MoreHorizontal,
   Plus,
@@ -31,6 +32,7 @@ import type { ReactNode } from "react";
 import { SHOW_WELCOME } from "@/lib/guide";
 import { MobileHeader } from "@/components/shell/app-shell";
 import { ViewLink } from "@/components/shell/view-link";
+import { contactHref } from "@/lib/contact";
 import { Button } from "@/components/ui/button";
 import { useClientValue } from "@/lib/hooks/use-client-value";
 import { t } from "@/lib/i18n/ja";
@@ -417,6 +419,15 @@ export default function HelpView() {
                   お知らせ
                 </ViewLink>
                 ）にまとめています。この使い方は、<Ico icon={CircleHelp} /> からいつでも開けます。
+              </dd>
+            </div>
+            <div>
+              <dt className="font-medium">ここに答えがない、解決しない</dt>
+              <dd className="text-foreground/80">
+                <ViewLink href={contactHref("help")} className="underline">
+                  お問い合わせ
+                </ViewLink>
+                から、Memoca の作者に送ってください（サイドバーの下の <Ico icon={MessageSquare} /> からも開けます）。お返事はメールでお送りします。
               </dd>
             </div>
           </dl>

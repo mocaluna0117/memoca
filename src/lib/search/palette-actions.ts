@@ -8,6 +8,7 @@ export const PALETTE_ACTIONS = {
   search: ["検索", "探す", "けんさく", "さがす", "search"],
   trash: ["ゴミ箱", "削除", "ごみばこ", "さくじょ", "trash"],
   settings: ["設定", "せってい", "settings"],
+  contact: ["お問い合わせ", "問い合わせ", "おといあわせ", "といあわせ", "contact", "feedback"],
 } as const;
 
 export type PaletteAction = keyof typeof PALETTE_ACTIONS;

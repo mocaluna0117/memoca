@@ -24,6 +24,8 @@ vi.mock("@/components/providers/sync-provider", () => ({
   useSync: () => ({ me: { email: "me@example.com" } }),
 }));
 vi.mock("@/components/shell/app-shell", () => ({ MobileHeader: () => null }));
+// Its inquiries are tests of their own (admin-inquiries.test.tsx).
+vi.mock("@/components/views/admin-inquiries", () => ({ AdminInquiries: () => null }));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }) }));
 
 import AdminView, { endOfDay } from "@/components/views/admin-view";

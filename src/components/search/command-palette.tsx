@@ -1,6 +1,6 @@
 "use client";
 
-import { FilePlus2, FolderPlus, Lock, Search, Settings, Trash2, Zap } from "lucide-react";
+import { FilePlus2, FolderPlus, Lock, MessageSquare, Search, Settings, Trash2, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   Command,
@@ -22,6 +22,7 @@ import { useOpenQuickNote } from "@/components/notes/quick-entry";
 import { useLockActions } from "@/components/vault/use-lock-actions";
 import { useSearch } from "@/lib/hooks/use-search";
 import { lockedSearchNote } from "@/lib/search/rows";
+import { contactHref } from "@/lib/contact";
 import { actionsFor } from "@/lib/search/palette-actions";
 import { useSidebarMode } from "@/lib/hooks/use-sidebar-mode";
 import { useWorkspace } from "@/lib/hooks/workspace";
@@ -188,6 +189,15 @@ export function CommandPalette() {
                     >
                       <Settings className="size-4 opacity-70" aria-hidden />
                       {t.nav.settings}
+                    </CommandItem>
+                  ) : null}
+                  {shown.has("contact") ? (
+                    <CommandItem
+                      value="contact"
+                      onSelect={() => run(() => goTo(contactHref("palette")))}
+                    >
+                      <MessageSquare className="size-4 opacity-70" aria-hidden />
+                      {t.nav.contact}
                     </CommandItem>
                   ) : null}
                 </CommandGroup>

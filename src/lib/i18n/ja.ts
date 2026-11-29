@@ -22,6 +22,7 @@ export const ja = {
     pinned: "ピン留め",
     folders: "フォルダ",
     help: "使い方",
+    contact: "お問い合わせ",
   },
   action: {
     newNote: "新しいメモ",

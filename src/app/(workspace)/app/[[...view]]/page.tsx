@@ -4,7 +4,7 @@ import { isWorkspaceSegments } from "@/lib/workspace-route";
 
 /**
  * Every page of the workspace, as one route: the notes (/app), search,
- * trash, settings, news, help and admin. Which is drawn is read from the
+ * trash, settings, news, help, contact and admin. Which is drawn is read from the
  * address on this device (WorkspaceViews), so that moving from one to
  * another waits for nothing from the server (lib/workspace-route).
  */

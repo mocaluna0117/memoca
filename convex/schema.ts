@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { inquiryFromValidator } from "./lib/inquiry";
 import { styleValidator } from "./lib/style";
 
 /**
@@ -393,4 +394,25 @@ export default defineSchema({
     body: v.string(),
     scheduledId: v.optional(v.id("_scheduled_functions")),
   }).index("by_user_key", ["userId", "key"]),
+
+  /**
+   * What people sent from お問い合わせ (inquiries.send), read by the admins
+   * in the admin screen; each admin's devices that take the Todo's
+   * reminders are told as one arrives. From someone signed in, their
+   * account and its address; from the front page, signed out, the address
+   * they gave to be answered at.
+   */
+  inquiries: defineTable({
+    userId: v.union(v.id("users"), v.null()),
+    /** Where to answer: the account's address, or the one given. */
+    email: v.string(),
+    body: v.string(),
+    from: inquiryFromValidator,
+    /** The browser or app it came from, and the site's build: what an answer may need. */
+    userAgent: v.string(),
+    build: v.string(),
+    createdAt: v.number(),
+    /** When an admin marked it read; null until one has. */
+    readAt: v.union(v.number(), v.null()),
+  }).index("by_readAt", ["readAt"]),
 });

@@ -6,7 +6,7 @@ import type { Id } from "./_generated/dataModel";
 import { internalAction } from "./_generated/server";
 import { PUSH_TRIES, againAfterMs, worthAgain } from "./lib/pushRetry";
 
-/** Where a reminder opens, tapped: the quick note's Todo. */
+/** Where a reminder opens, tapped: the quick note's Todo (another page, where `url` says). */
 const OPENS = "/quick?todo=1";
 
 /**
@@ -22,6 +22,8 @@ export const send = internalAction({
     title: v.string(),
     body: v.string(),
     tag: v.string(),
+    /** Where it opens, tapped: a page of the site's (an admin's inquiry, the admin screen). */
+    url: v.optional(v.string()),
     /** Which try this is: 0 the first (see lib/pushRetry). */
     attempt: v.optional(v.number()),
   },
@@ -32,7 +34,7 @@ export const send = internalAction({
     // Loaded only where it is used: not at all under convex-test, which runs on the edge runtime.
     const webpush = (await import("web-push")).default;
     webpush.setVapidDetails(process.env.VAPID_SUBJECT ?? "https://memoca-app.vercel.app", publicKey, privateKey);
-    const payload = JSON.stringify({ title: args.title, body: args.body, tag: args.tag, url: OPENS });
+    const payload = JSON.stringify({ title: args.title, body: args.body, tag: args.tag, url: args.url ?? OPENS });
     const gone: Id<"pushSubscriptions">[] = [];
     const again: typeof args.devices = [];
     await Promise.all(

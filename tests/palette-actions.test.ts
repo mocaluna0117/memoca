@@ -3,7 +3,7 @@ import { actionsFor } from "@/lib/search/palette-actions";
 
 describe("command palette actions", () => {
   it("offers every action before anything is typed", () => {
-    expect(actionsFor("  ").size).toBe(6);
+    expect(actionsFor("  ").size).toBe(7);
   });
 
   it("offers none for a search no action is named by, so Enter opens nothing", () => {
@@ -16,5 +16,7 @@ describe("command palette actions", () => {
     expect([...actionsFor("ゴミ")]).toEqual(["trash"]);
     expect([...actionsFor("Folder")]).toEqual(["new-folder"]);
     expect(actionsFor("そくせき").has("quick-note")).toBe(true);
+    expect([...actionsFor("問い合わせ")]).toEqual(["contact"]);
+    expect([...actionsFor("といあわせ")]).toEqual(["contact"]);
   });
 });

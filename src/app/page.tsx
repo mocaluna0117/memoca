@@ -99,6 +99,9 @@ export default function LandingPage() {
         <Link href="/privacy" className="hover:text-foreground">
           プライバシーポリシー
         </Link>
+        <Link href="/contact" className="hover:text-foreground">
+          お問い合わせ
+        </Link>
         <a
           href="https://github.com/mocaluna0117/memoca"
           className="hover:text-foreground"

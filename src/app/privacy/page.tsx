@@ -22,6 +22,15 @@ export default function PrivacyPage() {
       </section>
 
       <section className="space-y-2">
+        <h2 className="font-medium">お問い合わせ</h2>
+        <p className="text-muted-foreground text-sm">
+          お問い合わせを送ったときは、その内容と返信先のメールアドレス（ログインしているときはアカウントのメールアドレス）、
+          使っている端末とブラウザの種類、Memoca の版を保存します。お返事と、不具合の調査や改善のためだけに使い、
+          管理者のほかは読めません。メモの中身は送られません。
+        </p>
+      </section>
+
+      <section className="space-y-2">
         <h2 className="font-medium">ロックしたメモの扱い</h2>
         <p className="text-muted-foreground text-sm">
           ロックしたメモの本文・タイトル・添付ファイルは、端末の中で AES-256-GCM

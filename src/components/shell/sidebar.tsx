@@ -1,11 +1,13 @@
 "use client";
 
+import { useQuery } from "convex/react";
 import { usePathname } from "next/navigation";
 import {
   CircleHelp,
   FilePlus,
   FolderPlus,
   Megaphone,
+  MessageSquare,
   PanelLeftClose,
   Pin,
   Search,
@@ -16,6 +18,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useCallback } from "react";
+import { api } from "@convex/_generated/api";
 import { useOpenQuickNote } from "@/components/notes/quick-entry";
 import { useSync } from "@/components/providers/sync-provider";
 import { FolderTree } from "@/components/folders/folder-tree";
@@ -28,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { contactHref } from "@/lib/contact";
 import { useUnreadNews } from "@/lib/hooks/use-news";
 import { useSidebarMode } from "@/lib/hooks/use-sidebar-mode";
 import { createFolder, createNote } from "@/lib/sync/mutations";
@@ -85,13 +89,17 @@ export function Sidebar({
   const [mode] = useSidebarMode();
 
   const unreadNews = useUnreadNews();
+  const admin = me?.role === "admin";
+  // Inquiries no admin has read yet: marked on the admin screen's icon.
+  const unreadInquiries = useQuery(api.inquiries.unreadCount, admin ? {} : "skip") ?? 0;
   const links = [
     { href: "/app/search", label: t.nav.search, icon: Search },
     { href: "/app/trash", label: t.nav.trash, icon: Trash2 },
     { href: "/app/news", label: t.nav.news, icon: Megaphone },
     { href: "/app/help", label: t.nav.help, icon: CircleHelp },
+    { href: contactHref("sidebar"), label: t.nav.contact, icon: MessageSquare },
     { href: "/app/settings", label: t.nav.settings, icon: Settings },
-    ...(me?.role === "admin" ? [{ href: "/app/admin", label: t.nav.admin, icon: Shield }] : []),
+    ...(admin ? [{ href: "/app/admin", label: t.nav.admin, icon: Shield }] : []),
   ];
 
   return (
@@ -231,8 +239,9 @@ export function Sidebar({
           sidebar too. */}
       <nav className="mt-1 grid auto-cols-fr grid-flow-col gap-0.5 border-t px-2 pt-1.5">
         {links.map(({ href, label, icon: Icon }) => {
-          const here = pathname === href;
-          const unread = href === "/app/news" && unreadNews > 0;
+          const here = pathname === href.split("?")[0];
+          const count = href === "/app/news" ? unreadNews : href === "/app/admin" ? unreadInquiries : 0;
+          const unread = count > 0;
           return (
             <Tooltip key={href}>
               <TooltipTrigger asChild>
@@ -251,13 +260,13 @@ export function Sidebar({
                   <span className="relative">
                     <Icon className="size-4" aria-hidden />
                     {unread ? (
-                      <UnreadDot count={unreadNews} className="absolute -top-1 -right-1.5" />
+                      <UnreadDot count={count} className="absolute -top-1 -right-1.5" />
                     ) : null}
                   </span>
                 </ViewLink>
               </TooltipTrigger>
               <TooltipContent side="top">
-                {unread ? `${label}（未読 ${unreadNews} 件）` : label}
+                {unread ? `${label}（未読 ${count} 件）` : label}
               </TooltipContent>
             </Tooltip>
           );

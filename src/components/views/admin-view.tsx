@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { api } from "@convex/_generated/api";
 import { useSync } from "@/components/providers/sync-provider";
 import { MobileHeader } from "@/components/shell/app-shell";
+import { AdminInquiries } from "@/components/views/admin-inquiries";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -54,6 +55,10 @@ export default function AdminView() {
       <MobileHeader title="管理" />
       <div className="mx-auto w-full max-w-3xl space-y-8 px-4 py-6 sm:px-6">
         <h1 className="text-lg font-semibold tracking-tight">管理</h1>
+
+        <AdminInquiries />
+
+        <Separator />
 
         <section className="space-y-4">
           <h2 className="text-sm font-semibold">登録の受付</h2>

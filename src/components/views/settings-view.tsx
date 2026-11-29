@@ -1,7 +1,7 @@
 "use client";
 
 import { useConvex, useMutation } from "convex/react";
-import { CircleHelp, Download, Loader2, LogOut, Smartphone } from "lucide-react";
+import { CircleHelp, Download, Loader2, LogOut, MessageSquare, Smartphone } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -46,6 +46,7 @@ import { DesktopHotkeys } from "@/components/settings/desktop-hotkeys";
 import { DesktopPin } from "@/components/settings/desktop-pin";
 import { StylePicker } from "@/components/settings/style-picker";
 import { ViewLink } from "@/components/shell/view-link";
+import { contactHref } from "@/lib/contact";
 import { turnOff } from "@/lib/notify/push";
 import { t } from "@/lib/i18n/ja";
 
@@ -138,6 +139,20 @@ export default function SettingsView() {
               はじめの案内をもう一度見る
             </Button>
           </div>
+        </Section>
+
+        <Separator />
+
+        <Section
+          title={t.nav.contact}
+          description="分からないこと、不具合、ほしい機能などを、Memoca の作者に送れます。お返事はメールでお送りします。"
+        >
+          <Button variant="outline" className="gap-2" asChild>
+            <ViewLink href={contactHref("settings")}>
+              <MessageSquare className="size-4" aria-hidden />
+              お問い合わせを送る
+            </ViewLink>
+          </Button>
         </Section>
 
         <Separator />
