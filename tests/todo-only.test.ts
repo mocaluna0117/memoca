@@ -198,12 +198,20 @@ describe("an item's details", () => {
     expect(caret()).toEqual({ text: "富士フイルム", offset: 2 });
   });
 
-  test("Backspace at an item's start joins it to the last of the details above; its own go on after", () => {
+  test("Backspace at an item's start does not join it to the item above: the caret goes to the end of the last of its details", () => {
     editor.replaceBlocks(editor.document, [withDetails("[ ] 富士", "説明"), withDetails("[ ] と URL", "11/30")]);
     caretIn("と URL", 0);
     press("Backspace");
-    expect(list()).toEqual(["[ ] 富士", "  ・説明と URL", "  ・11/30"]);
-    expect(caret()).toEqual({ text: "説明と URL", offset: 2 });
+    expect(list()).toEqual(["[ ] 富士", "  ・説明", "[ ] と URL", "  ・11/30"]);
+    expect(caret()).toEqual({ text: "説明", offset: 2 });
+  });
+
+  test("Delete at the end of the last of an item's details does not pull the next item in", () => {
+    editor.replaceBlocks(editor.document, [withDetails("[ ] 富士", "説明"), withDetails("[ ] カプコン", "URL")]);
+    caretIn("説明", 2);
+    press("Delete");
+    expect(list()).toEqual(["[ ] 富士", "  ・説明", "[ ] カプコン", "  ・URL"]);
+    expect(caret()).toEqual({ text: "カプコン", offset: 0 });
   });
 
   test("go with their item as it is ticked; ⌘ + Enter in one ticks its item", () => {
@@ -260,16 +268,55 @@ describe("the Todo's keys", () => {
     expect(list()).toEqual(["[ ] パン", "[x] 卵", "[x] 牛乳"]);
   });
 
-  test("Backspace at an item's start joins it to the one above; an empty one goes", () => {
-    items("[ ] 牛乳", "[ ] と卵", "[ ] ");
+  test("Backspace at an item's start: an empty one goes; one with text is not joined to the one above, the caret going to its end", () => {
+    // Each keeps its due and its reminders, kept by its id: joined, the one
+    // below lost them, or took those of the one above (2026-11-30).
+    items("[ ] 牛乳", "[ ] 卵", "[ ] ");
+    const ids = editor.document.slice(0, 2).map((block) => block.id);
     caretIn("", 0);
     press("Backspace");
-    expect(list()).toEqual(["[ ] 牛乳", "[ ] と卵"]);
-    expect(caret()).toEqual({ text: "と卵", offset: 2 });
-    caretIn("と卵", 0);
+    expect(list()).toEqual(["[ ] 牛乳", "[ ] 卵"]);
+    expect(caret()).toEqual({ text: "卵", offset: 1 });
+    caretIn("卵", 0);
     press("Backspace");
-    expect(list()).toEqual(["[ ] 牛乳と卵"]);
-    expect(caret()).toEqual({ text: "牛乳と卵", offset: 2 });
+    expect(list()).toEqual(["[ ] 牛乳", "[ ] 卵"]);
+    expect(editor.document.map((block) => block.id)).toEqual(ids);
+    expect(caret()).toEqual({ text: "牛乳", offset: 2 });
+    // A word taken back (⌥ + Backspace) at its start: the same.
+    caretIn("卵", 0);
+    press("Backspace", { altKey: true });
+    expect(list()).toEqual(["[ ] 牛乳", "[ ] 卵"]);
+  });
+
+  test("Delete at an item's end does not pull the next one in: the caret goes to its start; an empty one next goes", () => {
+    items("[ ] 牛乳", "[ ] ", "[ ] 卵", "[x] 洗剤");
+    caretIn("牛乳", 2);
+    press("Delete");
+    expect(list()).toEqual(["[ ] 牛乳", "[ ] 卵", "[x] 洗剤"]);
+    expect(caret()).toEqual({ text: "牛乳", offset: 2 });
+    const ids = editor.document.map((block) => block.id);
+    press("Delete");
+    expect(list()).toEqual(["[ ] 牛乳", "[ ] 卵", "[x] 洗剤"]);
+    expect(caret()).toEqual({ text: "卵", offset: 0 });
+    // Nor one done into one to do.
+    caretIn("卵", 1);
+    press("Delete");
+    expect(list()).toEqual(["[ ] 牛乳", "[ ] 卵", "[x] 洗剤"]);
+    expect(editor.document.map((block) => block.id)).toEqual(ids);
+    // At the end of the last, nothing.
+    caretIn("洗剤", 2);
+    press("Delete");
+    expect(list()).toEqual(["[ ] 牛乳", "[ ] 卵", "[x] 洗剤"]);
+  });
+
+  test("Delete in an empty item: it goes, and the next is the block it was, the caret at its start", () => {
+    items("[ ] ", "[ ] 卵");
+    const id = editor.document[1]!.id;
+    caretIn("", 0);
+    press("Delete");
+    expect(list()).toEqual(["[ ] 卵"]);
+    expect(editor.document[0]!.id).toBe(id);
+    expect(caret()).toEqual({ text: "卵", offset: 0 });
   });
 
   test("Backspace at the start of an item under an empty one: the empty one goes, and the item is the block it was", () => {

@@ -4,6 +4,7 @@ import { AllSelection, type EditorState, Plugin, TextSelection, type Transaction
 import { uuidv4 } from "uuidv7";
 import { ySyncPluginKey } from "y-prosemirror";
 import { TODO_SORT, duesIn, enteredIn } from "@/components/editor/todo-due";
+import { isApple } from "@/lib/platform";
 import { dueAt } from "@/lib/quick/todo-due";
 
 /** The one kind of block the Todo's items are. */
@@ -353,11 +354,15 @@ export function makeItem(state: EditorState): Transaction | null {
 const textEnd = (containerPos: number, container: Node) => containerPos + 2 + itemOf(container)!.content.size;
 
 /**
- * Backspace at the start of a line: joined to the line above it, as text is
- * (an empty one goes), the caret where they meet. The line above an item is
- * the last of the details of the item above, if it has any; an item's own
- * details go on after them. In the first item, nothing. Null where the
- * caret is not at a line's start.
+ * Backspace at the start of a line. A line of an item's details: joined to
+ * the line above it in the item, as text is (an empty one goes), the caret
+ * where they meet. An item's own line: never joined to the item above it,
+ * each keeping its due and its reminders (kept by its id; joined, the one
+ * below lost them, or took those of the one above, 2026-11-30). An empty
+ * item, with nothing under it, goes; else the caret goes to the end of the
+ * line above (the last of the details of the item above, if it has any),
+ * as ← takes it. In the first item, nothing. Null where the caret is not at
+ * a line's start.
  */
 export function joinUp(state: EditorState): Transaction | null | "nothing" {
   const line = lineAt(state);
@@ -394,15 +399,39 @@ export function joinUp(state: EditorState): Transaction | null | "nothing" {
   const target = aboveDetails
     ? textEnd(abovePos + above.nodeSize - 2 - aboveDetails.lastChild!.nodeSize, aboveDetails.lastChild!)
     : textEnd(abovePos, above);
-  // From the foot up, so that each step leaves where the next is as it was.
-  tr.delete(line.containerPos, line.containerPos + line.container.nodeSize);
-  const own = detailsOf(line.container);
-  if (own) {
-    if (aboveDetails) tr.insert(abovePos + above.nodeSize - 2, own.content);
-    else tr.insert(abovePos + above.nodeSize - 1, own);
+  // This one empty, with nothing under it: it goes (after the line above,
+  // so where that ends is as it was).
+  if (!detailsOf(line.container) && line.text.content.size === 0) {
+    tr.delete(line.containerPos, line.containerPos + line.container.nodeSize);
   }
-  if (line.text.content.size > 0) tr.insert(target, line.text.content);
   return tr.setSelection(TextSelection.create(tr.doc, target)).scrollIntoView();
+}
+
+/**
+ * Delete at the end of a line whose next line is another item's: as
+ * Backspace at that item's start ({@link joinUp}), never joined to it. An
+ * empty item next, with nothing under it, goes; this item, empty and with
+ * nothing under it, goes, the caret to the start of the next; else the
+ * caret goes to the start of the next, as → takes it. At the end of the
+ * last, nothing. Null where the caret is not at a line's end, or the next
+ * line is the item's own (a line of its details): left to the editor.
+ */
+export function deleteForward(state: EditorState): Transaction | null | "nothing" {
+  const line = lineAt(state);
+  if (!line || line.$from.parentOffset !== line.text.content.size) return null;
+  if (line.kind === "item" && detailsOf(line.container)) return null;
+  if (line.kind === "detail" && line.at < detailsOf(line.item)!.childCount - 1) return null;
+  const next = topBlocks(state.doc)[line.index + 1];
+  const nextLine = next && isContainer(next.node) ? itemOf(next.node) : null;
+  if (!next || !nextLine?.isTextblock) return "nothing";
+  if (!detailsOf(next.node) && nextLine.content.size === 0) {
+    return state.tr.delete(next.pos, next.pos + next.node.nodeSize).scrollIntoView();
+  }
+  if (line.kind === "item" && !detailsOf(line.container) && line.text.content.size === 0) {
+    const tr = state.tr.delete(line.containerPos, line.containerPos + line.container.nodeSize);
+    return tr.setSelection(TextSelection.create(tr.doc, line.containerPos + 2)).scrollIntoView();
+  }
+  return state.tr.setSelection(TextSelection.create(state.doc, next.pos + 2)).scrollIntoView();
 }
 
 /** Reads where the caret is in the page now: a click just before a key may not have reached the editor's state yet. */
@@ -416,7 +445,9 @@ const flushDom = (view: unknown) =>
  * item does nothing, and at the start of one puts an empty one above it (BlockNote would make it a line of text, put back as
  * an item at once); Shift + Enter starts a line of details; Tab makes an
  * item a line of the details of the one above, Shift + Tab a line of
- * details an item; Backspace at a line's start joins it to the line above;
+ * details an item; Backspace at a line's start joins it to the line above
+ * in its item, and Delete at its end, never one item to another (see
+ * joinUp, deleteForward);
  * ⌘ + Enter ticks the item (the one of the details the caret is in), or
  * unticks it, the caret going on to the next to do, for the next ⌘ + Enter.
  * ⌘A selects every line, as in a note.
@@ -431,6 +462,18 @@ export const todoOnly = createExtension(({ editor }) => {
     if (tr) current.dispatch(tr);
     return Boolean(tr);
   };
+  /** Runs Backspace's or Delete's change at a line's start or end; elsewhere, the editor's own. */
+  const atEdge = (make: (state: EditorState) => Transaction | null | "nothing") => () => {
+    const current = view();
+    if (!current) return false;
+    const tr = make(current.state);
+    if (tr === null) return false;
+    if (tr !== "nothing") current.dispatch(tr);
+    return true;
+  };
+  const backspace = atEdge(joinUp);
+  const del = atEdge(deleteForward);
+  const apple = typeof navigator !== "undefined" && isApple(navigator.userAgent);
   return {
     key: "memocaTodoOnly",
     runsBefore: ["check-list-item-shortcuts", "memocaListKeys"],
@@ -477,14 +520,15 @@ export const todoOnly = createExtension(({ editor }) => {
         run(makeItem);
         return true;
       },
-      Backspace: () => {
-        const current = view();
-        if (!current) return false;
-        const tr = joinUp(current.state);
-        if (tr === null) return false;
-        if (tr !== "nothing") current.dispatch(tr);
-        return true;
-      },
+      Backspace: backspace,
+      // A word, or the line, taken back at a line's start: the same.
+      "Mod-Backspace": backspace,
+      "Alt-Backspace": backspace,
+      Delete: del,
+      "Mod-Delete": del,
+      "Alt-Delete": del,
+      // A Mac's own keys for these (Control and H, D), in every text field.
+      ...(apple ? { "Ctrl-h": backspace, "Ctrl-d": del } : {}),
       "Mod-Enter": () => {
         const current = view();
         // Where the caret is in the page now: a click just before this key
