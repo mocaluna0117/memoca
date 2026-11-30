@@ -31,7 +31,7 @@ import { DICTIONARY, SCHEMA } from "@/components/editor/schema";
 import { sortTodo, todoDue } from "@/components/editor/todo-due";
 import { japaneseChecks } from "@/components/editor/japanese-lists";
 import { usePlainTextCopy } from "@/components/editor/plain-copy";
-import { TODO_TIDY, lineAt, makeDetail, makeItem, todoOnly } from "@/components/editor/todo-only";
+import { TODO_TIDY, deleteAcross, lineAt, makeDetail, makeItem, todoOnly } from "@/components/editor/todo-only";
 import { TodoDuePicker } from "@/components/notes/todo-due-picker";
 import { TodoNotify, useSendReminders } from "@/components/notes/todo-notify";
 import { Tip } from "@/components/notes/quick-tip";
@@ -425,9 +425,14 @@ const TodoEditor = memo(function TodoEditor({
         ],
         domAttributes: { editor: { "aria-label": t.quick.todoField } },
         // Files have nowhere to go in a Todo; text pasted becomes its items.
-        pasteHandler: ({ event, defaultPasteHandler }) => {
+        pasteHandler: ({ event, editor: pasting, defaultPasteHandler }) => {
           const data = event.clipboardData;
           if (data && data.files.length > 0 && !data.types.includes("text/plain")) return true;
+          // Over a selection over items: deleted item by item first, none
+          // joined to another (todo-only deleteAcross), and pasted at the caret.
+          const current = pasting.prosemirrorView;
+          const across = current && deleteAcross(current.state);
+          if (current && across) current.dispatch(across);
           return defaultPasteHandler();
         },
       }),

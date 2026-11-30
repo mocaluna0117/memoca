@@ -1,6 +1,6 @@
 import { createExtension } from "@blocknote/core";
 import { Fragment, type Node, type ResolvedPos } from "prosemirror-model";
-import { AllSelection, type EditorState, Plugin, TextSelection, type Transaction } from "prosemirror-state";
+import { AllSelection, type EditorState, Plugin, PluginKey, TextSelection, type Transaction } from "prosemirror-state";
 import { uuidv4 } from "uuidv7";
 import { ySyncPluginKey } from "y-prosemirror";
 import { TODO_SORT, duesIn, enteredIn } from "@/components/editor/todo-due";
@@ -407,6 +407,86 @@ export function joinUp(state: EditorState): Transaction | null | "nothing" {
   return tr.setSelection(TextSelection.create(tr.doc, target)).scrollIntoView();
 }
 
+/** Where a position is among the list's items: its item, and the line of its details it is in, if one. */
+function edgeOf($pos: ResolvedPos) {
+  if ($pos.depth !== 3 && $pos.depth !== 5) return null;
+  return {
+    index: $pos.index(1),
+    pos: $pos.before(2),
+    container: $pos.node(2),
+    detail: $pos.depth === 5 ? { at: $pos.index(3), pos: $pos.before(4), node: $pos.node(4) } : null,
+  };
+}
+
+/**
+ * A selection over two items or more, deleted item by item, none joined to
+ * another: each keeps its due and its reminders (kept by its id; joined,
+ * the last of them lost them, 2026-11-30). Of the first, what is selected
+ * from its line on goes (its details after it with it); the items between
+ * go; of the last, what is selected of it, or all of it where all of it is.
+ * The caret where the selection began. Null for a selection in one item
+ * (or none, or all the list's, ⌘A): the editor's own.
+ */
+export function deleteAcross(state: EditorState): Transaction | null {
+  const { selection } = state;
+  if (!(selection instanceof TextSelection) || selection.empty) return null;
+  const first = edgeOf(selection.$from);
+  const last = edgeOf(selection.$to);
+  if (!first || !last || first.index >= last.index) return null;
+  const ranges: [number, number][] = [];
+
+  // The last item: all of it to its last line's end, or the part selected.
+  const lastEnd = last.pos + last.container.nodeSize;
+  const lastLine = itemOf(last.container)!;
+  const lastTitle = last.pos + 2;
+  if (selection.to === lastEnd - (detailsOf(last.container) ? 4 : 2)) {
+    ranges.push([last.pos, lastEnd]);
+  } else if (!last.detail) {
+    ranges.push([lastTitle, selection.to]);
+  } else {
+    ranges.push([lastTitle, lastTitle + lastLine.content.size]);
+    ranges.push([last.pos + 1 + lastLine.nodeSize + 1, last.detail.pos]);
+    ranges.push([last.detail.pos + 2, selection.to]);
+  }
+
+  // The items between.
+  ranges.push([first.pos + first.container.nodeSize, last.pos]);
+
+  // The first item: from where the selection begins on.
+  const firstLine = itemOf(first.container)!;
+  const firstDetails = detailsOf(first.container);
+  if (!first.detail) {
+    ranges.push([selection.from, first.pos + 2 + firstLine.content.size]);
+    if (firstDetails) {
+      const groupPos = first.pos + 1 + firstLine.nodeSize;
+      ranges.push([groupPos, groupPos + firstDetails.nodeSize]);
+    }
+  } else {
+    const detailLine = itemOf(first.detail.node)!;
+    ranges.push([selection.from, first.detail.pos + 2 + detailLine.content.size]);
+    ranges.push([first.detail.pos + first.detail.node.nodeSize, first.pos + first.container.nodeSize - 2]);
+  }
+
+  const tr = state.tr;
+  // From the foot up, so that each leaves where the next is as it was.
+  for (const [from, to] of ranges.sort((a, b) => b[0] - a[0])) {
+    if (to > from) tr.delete(from, to);
+  }
+  return tr.setSelection(TextSelection.create(tr.doc, tr.mapping.map(selection.from, -1))).scrollIntoView();
+}
+
+/**
+ * The Todo's own way to delete a selection over items ({@link deleteAcross}):
+ * there for what deletes a selection of its own (a cut, plain-copy.ts) to
+ * know the editor is the Todo's.
+ */
+export const crossItemDeleteKey = new PluginKey("memocaCrossItemDelete");
+
+/** A selection's deletion as the editor it is in has it: the Todo's item by item, any other's as the editor's own. */
+export function deleteSelectionIn(state: EditorState): Transaction {
+  return (crossItemDeleteKey.get(state) ? deleteAcross(state) : null) ?? state.tr.deleteSelection();
+}
+
 /**
  * Delete at the end of a line whose next line is another item's: as
  * Backspace at that item's start ({@link joinUp}), never joined to it. An
@@ -466,6 +546,12 @@ export const todoOnly = createExtension(({ editor }) => {
   const atEdge = (make: (state: EditorState) => Transaction | null | "nothing") => () => {
     const current = view();
     if (!current) return false;
+    // A selection over items: deleted item by item.
+    const across = deleteAcross(current.state);
+    if (across) {
+      current.dispatch(across);
+      return true;
+    }
     const tr = make(current.state);
     if (tr === null) return false;
     if (tr !== "nothing") current.dispatch(tr);
@@ -555,6 +641,53 @@ export const todoOnly = createExtension(({ editor }) => {
         return true;
       },
     },
-    prosemirrorPlugins: [new Plugin({ appendTransaction: tidyTodo })],
+    prosemirrorPlugins: [
+      new Plugin({ appendTransaction: tidyTodo }),
+      new Plugin({
+        key: crossItemDeleteKey,
+        props: {
+          // What is typed over a selection over items, Enter and an input
+          // method's word too: the selection deleted item by item first, as
+          // the key goes down (before an input method has begun, or the
+          // browser put anything in), and the key left to do the rest where
+          // the caret then is.
+          handleDOMEvents: {
+            keydown: (current, event) => {
+              if (event.isComposing || event.metaKey || event.ctrlKey) return false;
+              const types =
+                event.key.length === 1 || event.key === "Process" || event.key === "Enter" || event.keyCode === 229;
+              if (!types) return false;
+              const across = deleteAcross(current.state);
+              if (across) current.dispatch(across);
+              return false;
+            },
+            // Text put in with no key before it (dictation, a correction, a
+            // character a keyboard has no key for): the same, before the
+            // browser puts it in. Text alone is put in here, at the caret;
+            // an input method's, which cannot be stopped, after.
+            beforeinput: (current, event) => {
+              const input = event as InputEvent;
+              if (!input.inputType.startsWith("insert")) return false;
+              const across = deleteAcross(current.state);
+              if (!across) return false;
+              if (input.inputType === "insertText" && input.cancelable && input.data) {
+                event.preventDefault();
+                current.dispatch(across.insertText(input.data));
+                return true;
+              }
+              current.dispatch(across);
+              return false;
+            },
+          },
+          // Text that came with no key (dictation, a correction): the same.
+          handleTextInput: (current, _from, _to, text) => {
+            const across = deleteAcross(current.state);
+            if (!across) return false;
+            current.dispatch(across.insertText(text));
+            return true;
+          },
+        },
+      }),
+    ],
   };
 });

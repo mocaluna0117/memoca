@@ -1,5 +1,5 @@
 import { BlockNoteEditor } from "@blocknote/core";
-import { TextSelection } from "prosemirror-state";
+import { AllSelection, TextSelection } from "prosemirror-state";
 import { ySyncPluginKey } from "y-prosemirror";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { japaneseChecks } from "@/components/editor/japanese-lists";
@@ -420,5 +420,81 @@ describe("Enter at the start of an item", () => {
     expect(blockWith("牛乳を買う").id).toBe(id);
     // The caret stays with the item's text, to go on writing it.
     expect(caret()).toEqual({ text: "牛乳を買う", offset: 0 });
+  });
+});
+
+/** A selection from one line's text, `offset` in, to another's. */
+function select(fromText: string, fromOffset: number, toText: string, toOffset: number) {
+  const at = (text: string) => {
+    let found = -1;
+    view().state.doc.descendants((node, pos) => {
+      if (found < 0 && node.isTextblock && node.textContent === text) found = pos + 1;
+      return found < 0;
+    });
+    return found;
+  };
+  const { doc } = view().state;
+  view().dispatch(view().state.tr.setSelection(TextSelection.create(doc, at(fromText) + fromOffset, at(toText) + toOffset)));
+}
+const ids = () => editor.document.map((block) => block.id);
+
+describe("a selection over items, deleted", () => {
+  test("by Backspace or Delete: item by item, none joined, each keeping its id (its due, its reminders)", () => {
+    for (const key of ["Backspace", "Delete"]) {
+      items("[ ] 牛乳を買う", "[ ] 卵", "[ ] パンを焼く");
+      const [first, , last] = ids();
+      select("牛乳を買う", 2, "パンを焼く", 2);
+      press(key);
+      expect(list()).toEqual(["[ ] 牛乳", "[ ] を焼く"]);
+      expect(ids()).toEqual([first, last]);
+      expect(caret()).toEqual({ text: "牛乳", offset: 2 });
+    }
+  });
+
+  test("typed over: the selection deleted item by item as the key goes down, what is typed going in at the caret", () => {
+    items("[ ] 牛乳を買う", "[ ] パンを焼く");
+    select("牛乳を買う", 2, "パンを焼く", 2);
+    press("と");
+    expect(list()).toEqual(["[ ] 牛乳", "[ ] を焼く"]);
+    type("と");
+    expect(list()).toEqual(["[ ] 牛乳と", "[ ] を焼く"]);
+    // An input method's first key (229), and Enter: the same.
+    select("牛乳と", 1, "を焼く", 1);
+    press("Process", { keyCode: 229 } as KeyboardEventInit);
+    expect(list()).toEqual(["[ ] 牛", "[ ] 焼く"]);
+  });
+
+  test("the last item all selected, to its end: it goes; one only touched at its start stays as it was", () => {
+    items("[ ] 牛乳を買う", "[ ] 卵", "[ ] パン");
+    select("牛乳を買う", 2, "卵", 1);
+    press("Backspace");
+    expect(list()).toEqual(["[ ] 牛乳", "[ ] パン"]);
+    select("牛乳", 1, "パン", 0);
+    press("Delete");
+    expect(list()).toEqual(["[ ] 牛", "[ ] パン"]);
+  });
+
+  test("from a line of one item's details into another's: the first item's details after it go, the last keeps what follows", () => {
+    editor.replaceBlocks(editor.document, [
+      withDetails("[ ] 富士", "説明", "URL"),
+      withDetails("[ ] カプコン", "電話", "住所"),
+    ]);
+    const before = ids();
+    select("説明", 1, "電話", 1);
+    press("Backspace");
+    expect(list()).toEqual(["[ ] 富士", "  ・説", "[ ] ", "  ・話", "  ・住所"]);
+    expect(ids()).toEqual(before);
+    expect(caret()).toEqual({ text: "説", offset: 1 });
+  });
+
+  test("within one item, its lines join as before; all the list's (⌘A) is the editor's own", () => {
+    editor.replaceBlocks(editor.document, [withDetails("[ ] 富士", "説明", "URL")]);
+    select("説明", 1, "URL", 1);
+    press("Backspace");
+    expect(list()).toEqual(["[ ] 富士", "  ・説RL"]);
+    items("[ ] 牛乳", "[ ] 卵");
+    view().dispatch(view().state.tr.setSelection(new AllSelection(view().state.doc)));
+    press("Backspace");
+    expect(list()).toEqual(["[ ] "]);
   });
 });

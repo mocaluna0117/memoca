@@ -21,6 +21,7 @@ import {
   removeChosen,
   writeBlocks,
 } from "@/components/editor/block-select";
+import { deleteSelectionIn } from "@/components/editor/todo-only";
 import { forThisSystem, plainTextBetween, plainTextOf } from "@/lib/plain-text";
 
 /**
@@ -199,7 +200,8 @@ export function usePlainTextCopy(
       text = null;
       event.preventDefault();
       event.stopPropagation();
-      if (event.type === "cut" && view.editable) view.dispatch(view.state.tr.deleteSelection());
+      // Cut as the editor deletes a selection: the Todo's, item by item (todo-only).
+      if (event.type === "cut" && view.editable) view.dispatch(deleteSelectionIn(view.state));
     };
     const write = (event: ClipboardEvent) => {
       // The editor wrote the clipboard (and so stopped the browser's own copy).
