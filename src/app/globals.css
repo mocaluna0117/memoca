@@ -1008,6 +1008,29 @@
 .memoca-todo .bn-editor > .bn-block-group > .bn-block-outer.todo-group-today::before {
   color: var(--todo-today);
 }
+/* Each heading's + (but 期限切れ's), to add an item under it: at its line's
+   right, over the dues. Its place is in the heading's first item, before
+   the item's text; it is lifted out of it, onto the heading's line (0.75rem
+   at BlockNote's 1.5, a 0.25rem margin under it), its middle on the line's. */
+.memoca-todo .todo-add {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.25rem + 0.5625rem - 0.75rem);
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 0.375rem;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  user-select: none;
+}
+.memoca-todo .todo-add:hover {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
 
 /* On the window's own background, as the field was: not a box of the
    editor's grey in the dark. */

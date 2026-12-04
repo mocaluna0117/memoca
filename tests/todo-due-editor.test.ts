@@ -217,6 +217,144 @@ describe("the Todo's dues", () => {
   });
 });
 
+describe("a heading's +", () => {
+  const plus = (bucket: string) => host.querySelector<HTMLButtonElement>(`[data-todo-add="${bucket}"]`);
+  /** The caret's item, by its text: where what is typed goes. */
+  const caretText = () => view().state.selection.$from.parent.textContent;
+
+  test("is at each heading but 期限切れ, and none while there are none", async () => {
+    items(["[ ] 牛乳", "[ ] 卵"]);
+    expect(host.querySelectorAll(".todo-add")).toHaveLength(0);
+    items(["[ ] SPI", "[ ] 適性検査", "[ ] ES", "[ ] カプコン", "[x] 済んだ"], {
+      SPI: "2026-11-08",
+      適性検査: "2026-11-09",
+      ES: "2026-11-30",
+      済んだ: "2026-11-09",
+    });
+    await settle();
+    sort();
+    expect([...host.querySelectorAll(".todo-add")].map((button) => button.getAttribute("aria-label"))).toEqual([
+      "今日に追加",
+      "それ以降に追加",
+      "期日なしに追加",
+    ]);
+    // Of the heading's first item, not text of it (nor copied with it).
+    expect(shown()).toEqual([
+      "【期限切れ】SPI 11/8(日)",
+      "【今日】適性検査 11/9(月)",
+      "【それ以降】ES 11/30(月)",
+      "【期日なし】カプコン",
+      "済んだ 11/9(月)",
+    ]);
+  });
+
+  test("makes an item at the foot of those under it, given the due Enter would give there, the caret in it", async () => {
+    items(["[ ] 本選考", "[ ] 面接", "[ ] 説明会", "[ ] ES", "[ ] カプコン", "[x] 済んだ"], {
+      本選考: "2026-11-09T12:00",
+      面接: "2026-11-09",
+      説明会: "2026-11-12",
+      ES: "2026-11-30T09:00",
+    });
+    await settle();
+    sort();
+    plus("today")!.click();
+    view().dispatch(view().state.tr.insertText("SPI"));
+    plus("week")!.click();
+    view().dispatch(view().state.tr.insertText("OB 訪問"));
+    plus("later")!.click();
+    view().dispatch(view().state.tr.insertText("自己分析"));
+    plus("none")!.click();
+    view().dispatch(view().state.tr.insertText("リクルーター面談"));
+    expect(caretText()).toBe("リクルーター面談");
+    // Its due shown with it at once; under 期日なし, none, before the done.
+    expect(shown()).toEqual([
+      "【今日】本選考 11/9(月) 12:00",
+      "面接 11/9(月)",
+      "SPI 11/9(月) 23:59",
+      "【今週】説明会 11/12(木)",
+      "OB 訪問 11/12(木) 23:59",
+      "【それ以降】ES 11/30(月) 09:00",
+      "自己分析 11/30(月) 23:59",
+      "【期日なし】カプコン",
+      "リクルーター面談",
+      "済んだ",
+    ]);
+    expect(dues.get(idOf("SPI"))).toBe("2026-11-09T23:59");
+    expect(dues.get(idOf("OB 訪問"))).toBe("2026-11-12T23:59");
+    expect(dues.get(idOf("自己分析"))).toBe("2026-11-30T23:59");
+    expect(dues.has(idOf("リクルーター面談"))).toBe(false);
+    // Each stays under the heading it was made under once put in order
+    // (23:59 before a day alone, which is the day's end).
+    sort();
+    expect(shown()).toEqual([
+      "【今日】本選考 11/9(月) 12:00",
+      "SPI 11/9(月) 23:59",
+      "面接 11/9(月)",
+      "【今週】OB 訪問 11/12(木) 23:59",
+      "説明会 11/12(木)",
+      "【それ以降】ES 11/30(月) 09:00",
+      "自己分析 11/30(月) 23:59",
+      "【期日なし】カプコン",
+      "リクルーター面談",
+      "済んだ",
+    ]);
+  });
+
+  test("makes it after the details of the last item, not in them", async () => {
+    editor.replaceBlocks(editor.document, [
+      {
+        type: "checkListItem",
+        content: "本選考",
+        children: [{ type: "paragraph", content: "持ち物" }],
+      },
+      { type: "checkListItem", content: "カプコン" },
+    ]);
+    dues.set(idOf("本選考"), "2026-11-09");
+    await settle();
+    plus("today")!.click();
+    view().dispatch(view().state.tr.insertText("SPI"));
+    const top = editor.document.map(textOf);
+    expect(top).toEqual(["本選考", "SPI", "カプコン"]);
+    expect(textOf(editor.document[0]!.children[0]!)).toBe("持ち物");
+    expect(dues.get(idOf("SPI"))).toBe("2026-11-09T23:59");
+  });
+
+  test("goes to the empty item already at the foot, rather than making another", async () => {
+    items(["[ ] 本選考", "[ ] カプコン"], { 本選考: "2026-11-09" });
+    await settle();
+    plus("today")!.click();
+    plus("today")!.click();
+    plus("none")!.click();
+    plus("none")!.click();
+    expect(editor.document).toHaveLength(4);
+    expect(shown()).toEqual(["【今日】本選考 11/9(月)", " 11/9(月) 23:59", "【期日なし】カプコン", ""]);
+    // The caret in the last one made, under 期日なし.
+    view().dispatch(view().state.tr.insertText("面談"));
+    expect(shown().at(-1)).toBe("面談");
+  });
+
+  test("keeps the focus where it is as it is pressed; with a word being written, lets the press end it, and makes the item once it is in", async () => {
+    items(["[ ] 本選考", "[ ] カプコン"], { 本選考: "2026-11-09" });
+    await settle();
+    const press = () => {
+      const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      plus("today")!.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(press()).toBe(true);
+    view().dom.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    expect(view().composing).toBe(true);
+    expect(press()).toBe(false);
+    plus("today")!.click();
+    expect(editor.document).toHaveLength(2);
+    view().dom.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    await vi.waitFor(() => expect(editor.document).toHaveLength(3));
+    expect(shown()).toEqual(["【今日】本選考 11/9(月)", " 11/9(月) 23:59", "【期日なし】カプコン"]);
+    view().dispatch(view().state.tr.insertText("SPI"));
+    expect(shown()[1]).toBe("SPI 11/9(月) 23:59");
+  });
+});
+
 describe("the due of an item made by Enter", () => {
   test("its day's end; today's end for one made from a late item, not born late", async () => {
     const { madeDue } = await import("@/components/editor/todo-due");

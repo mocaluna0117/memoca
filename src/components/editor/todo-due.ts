@@ -1,7 +1,8 @@
 import { type ExtensionOptions, createExtension } from "@blocknote/core";
 import type { Node } from "prosemirror-model";
-import { type EditorState, Plugin, PluginKey } from "prosemirror-state";
+import { type EditorState, Plugin, PluginKey, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
+import { uuidv4 } from "uuidv7";
 import type * as Y from "yjs";
 import {
   BUCKETS,
@@ -17,8 +18,16 @@ import {
 /** Asked for an item's due to be picked: its block id, and where its button is on screen. */
 export type OnPick = (id: string, at: DOMRect) => void;
 
-/** What the Todo's dues are, the time they are read at (for 今日 and 期限切れ), and who picks one. */
-type DueState = { dues: ReadonlyMap<string, string>; now: number; onPick: OnPick };
+/**
+ * What the Todo's dues are, the time they are read at (for 今日 and 期限切れ),
+ * who picks one, and what a heading's + does (see addUnder).
+ */
+type DueState = {
+  dues: ReadonlyMap<string, string>;
+  now: number;
+  onPick: OnPick;
+  onAdd: (bucket: Bucket) => void;
+};
 
 export const todoDueKey = new PluginKey<DueState>("memocaTodoDue");
 
@@ -98,6 +107,10 @@ export function madeBeside(before: Node, now: Node, from: string): string | null
 /** How often the headings are read again, while the Todo is on screen: 今日 becomes 期限切れ. */
 const EVERY_MS = 60_000;
 
+/** A heading's + pressed with a word being written: how often, and how many times, it looks again for the word to be in. */
+const ADD_EVERY_MS = 50;
+const ADD_TRIES = 20;
+
 const CALENDAR =
   '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></svg>';
 
@@ -129,53 +142,150 @@ function dueButton(id: string, label: string, kind: Bucket | "done" | "add", onP
   };
 }
 
+const PLUS =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>';
+
+/** A heading's +, at its line's right: a new item under it (see addUnder). */
+function addButton(bucket: Bucket, onAdd: (bucket: Bucket) => void) {
+  return (view: EditorView) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.contentEditable = "false";
+    button.className = "todo-add";
+    button.dataset.todoAdd = bucket;
+    button.innerHTML = PLUS;
+    button.setAttribute("aria-label", `${BUCKET_LABEL[bucket]}に追加`);
+    // The editor keeps the focus (and a phone its keyboard) for the new
+    // item. But a word still being written is ended by the press, as by a
+    // press on any line, rather than left open as the caret goes on.
+    button.addEventListener("mousedown", (event) => {
+      if (!view.composing) event.preventDefault();
+    });
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      onAdd(bucket);
+    });
+    return button;
+  };
+}
+
 /** Where the caret is, among the list's items: the index of the one it is in (in its details, too). */
 function caretIndex(state: EditorState): number {
   const { $from } = state.selection;
   return $from.depth >= 2 ? $from.index(1) : -1;
 }
 
+/** An item of the list as it is shown: its due (null for none it can read), whether it is done, and the heading over it. */
+type Row = { node: Node; pos: number; id: string; due: string | null; done: boolean; heading: Bucket | null };
+
+/**
+ * The list's items, and the headings over the items to do, by their dues
+ * (期限切れ, 今日, 明日, 今週, それ以降, 期日なし), once any has one. An item
+ * not where its due would put it (one just written, under one with a due)
+ * goes under the heading above it, rather than one of its own, until the
+ * list is put in order.
+ */
+function rowsOf(doc: Node, dues: ReadonlyMap<string, string>, now: Date): Row[] {
+  const rows: Row[] = [];
+  doc.firstChild?.forEach((node, offset) => {
+    const id = node.attrs.id as string | undefined;
+    if (!id) return;
+    const due = dues.get(id) ?? null;
+    rows.push({ node, pos: 1 + offset, id, due: readDue(due) ? due : null, done: isChecked(node), heading: null });
+  });
+  if (!rows.some((row) => !row.done && row.due)) return rows;
+  // Each item's heading, by its due; and the soonest of those after it, to
+  // tell one not where its due would put it.
+  const ranks = rows.map((row) => (row.done ? Number.POSITIVE_INFINITY : BUCKETS.indexOf(bucketOf(row.due, now))));
+  const soonestAfter = ranks.map(() => Number.POSITIVE_INFINITY);
+  for (let at = rows.length - 2; at >= 0; at -= 1) soonestAfter[at] = Math.min(ranks[at + 1]!, soonestAfter[at + 1]!);
+  let shown = -1;
+  for (const [index, row] of rows.entries()) {
+    const rank = ranks[index]!;
+    // Before one due sooner: not in place yet, under the heading above it.
+    if (!row.done && rank <= soonestAfter[index]! && rank > shown) {
+      shown = rank;
+      row.heading = BUCKETS[rank]!;
+    }
+  }
+  return rows;
+}
+
+/**
+ * What a heading's + does: a new, empty item at the foot of those under it
+ * (after the last one's details), the caret in it, given the due Enter at
+ * the end of that last one gives an item it makes (madeDue): 今日's or
+ * 明日's day, or, under 今週 or それ以降, the day of the last item there of
+ * it; none under 期日なし. Where the last is an empty one already (no
+ * details, under its own heading), the caret goes into it, and no other is
+ * made. The change, and the due to set (with the change's id), or null where
+ * there is no such heading, or it is 期限切れ (an item is not made late).
+ */
+export function addUnder(
+  state: EditorState,
+  bucket: Bucket,
+  now: Date,
+): { tr: Transaction; due: { id: string; due: string } | null } | null {
+  const own = todoDueKey.getState(state);
+  if (!own || bucket === "overdue") return null;
+  const shownAt = new Date(own.now);
+  const rows = rowsOf(state.doc, own.dues, shownAt);
+  const start = rows.findIndex((row) => row.heading === bucket);
+  if (start < 0) return null;
+  let end = start + 1;
+  while (end < rows.length && !rows[end]!.heading && !rows[end]!.done) end += 1;
+  const under = rows.slice(start, end);
+  const last = under.at(-1)!;
+  const tr = state.tr;
+  if (last.node.childCount === 1 && last.node.firstChild!.content.size === 0 && bucketOf(last.due, shownAt) === bucket) {
+    return { tr: tr.setSelection(TextSelection.create(state.doc, last.pos + 2)).scrollIntoView(), due: null };
+  }
+  const dated = [...under].reverse().find((row) => bucketOf(row.due, shownAt) === bucket);
+  const day = bucket === "none" ? null : readDue(dated?.due)?.day;
+  const due = day ? madeDue(day, now) : null;
+  const id = uuidv4();
+  const { schema } = state;
+  const item = schema.nodes.blockContainer!.create({ id }, schema.nodes.checkListItem!.create({ checked: false }));
+  const at = last.pos + last.node.nodeSize;
+  tr.insert(at, item).setSelection(TextSelection.create(tr.doc, at + 2)).scrollIntoView();
+  // Shown with its due at once, not a moment after (as the map tells it).
+  if (due) tr.setMeta(todoDueKey, { dues: new Map([...own.dues, [id, due]]) });
+  return { tr, due: due ? { id, due } : null };
+}
+
 /**
  * The Todo's dues on screen: at each item's right, its due ("11/13(金)
  * 23:59"), red when it is late and orange today, or, on the caret's item
  * and one the pointer is over, a calendar to give it one; and over the
- * items to do, headings by their dues (期限切れ, 今日, 明日, 今週, それ以降,
- * 期日なし), once any has one. An item not where its due would put it (one
- * just written, under one with a due) goes under the heading above it,
- * rather than one of its own, until the list is put in order.
+ * items to do, headings by their dues (see rowsOf), each but 期限切れ with
+ * a + at its right, to add an item under it.
  */
 function decorate(state: EditorState): DecorationSet {
   const own = todoDueKey.getState(state);
-  const group = state.doc.firstChild;
-  if (!own || !group) return DecorationSet.empty;
+  if (!own || !state.doc.firstChild) return DecorationSet.empty;
   const now = new Date(own.now);
   const caret = caretIndex(state);
-  const items: { node: Node; pos: number; id: string; due: string | null; done: boolean }[] = [];
-  group.forEach((node, offset) => {
-    const id = node.attrs.id as string | undefined;
-    if (!id) return;
-    const due = own.dues.get(id) ?? null;
-    items.push({ node, pos: 1 + offset, id, due: readDue(due) ? due : null, done: isChecked(node) });
-  });
-  const headed = items.some((item) => !item.done && item.due);
-  // Each item's heading, by its due; and the soonest of those after it, to
-  // tell one not where its due would put it.
-  const ranks = items.map((item) => (item.done ? Number.POSITIVE_INFINITY : BUCKETS.indexOf(bucketOf(item.due, now))));
-  const soonestAfter = ranks.map(() => Number.POSITIVE_INFINITY);
-  for (let at = items.length - 2; at >= 0; at -= 1) soonestAfter[at] = Math.min(ranks[at + 1]!, soonestAfter[at + 1]!);
+  const items = rowsOf(state.doc, own.dues, now);
   const decorations: Decoration[] = [];
-  let shown = -1;
   for (const [index, item] of items.entries()) {
     const end = item.pos + item.node.nodeSize;
     const classes: string[] = [];
     const attrs: Record<string, string> = {};
-    const rank = ranks[index]!;
-    // Before one due sooner: not in place yet, under the heading above it.
-    if (!item.done && headed && rank <= soonestAfter[index]! && rank > shown) {
-      shown = rank;
-      const bucket = BUCKETS[rank]!;
+    if (item.heading) {
+      const bucket = item.heading;
       attrs["data-todo-group"] = BUCKET_LABEL[bucket];
       classes.push("todo-group", `todo-group-${bucket}`);
+      // Lifted onto the heading's line, over the item (globals.css).
+      if (bucket !== "overdue") {
+        decorations.push(
+          Decoration.widget(item.pos + 1, addButton(bucket, own.onAdd), {
+            side: -1,
+            key: `add:${item.id}:${bucket}`,
+            ignoreSelection: true,
+            stopEvent: () => true,
+          }),
+        );
+      }
     }
     if (index === caret && !item.done) classes.push("todo-caret");
     if (item.due) classes.push(readDue(item.due)!.time ? "todo-has-time" : "todo-has-due");
@@ -204,6 +314,28 @@ function decorate(state: EditorState): DecorationSet {
 export const todoDue = createExtension(({ editor, options }: ExtensionOptions<{ map: Y.Map<string>; onPick: OnPick }>) => {
   const { map, onPick } = options;
   const read = () => new Map(Object.entries(map.toJSON() as Record<string, string>));
+  const set = (id: string, due: string) => {
+    const give = () => map.set(id, due);
+    if (map.doc) map.doc.transact(give, TODO_DUE);
+    else give();
+  };
+  /**
+   * A heading's +: an item made under it, its due given, ready to type
+   * into. With a word still being written (the press has ended it), once
+   * the word is in, where it was written.
+   */
+  const onAdd = (bucket: Bucket, tries = 0) => {
+    const current = editor.prosemirrorView;
+    if (current?.composing) {
+      if (tries < ADD_TRIES) setTimeout(() => onAdd(bucket, tries + 1), ADD_EVERY_MS);
+      return;
+    }
+    const made = current && addUnder(current.state, bucket, new Date());
+    if (!current || !made) return;
+    if (made.due) set(made.due.id, made.due.due);
+    current.dispatch(made.tr);
+    current.focus();
+  };
   return {
     key: "memocaTodoDue",
     mount: ({ signal }) => {
@@ -238,7 +370,7 @@ export const todoDue = createExtension(({ editor, options }: ExtensionOptions<{ 
       new Plugin<DueState>({
         key: todoDueKey,
         state: {
-          init: () => ({ dues: read(), now: Date.now(), onPick }),
+          init: () => ({ dues: read(), now: Date.now(), onPick, onAdd }),
           apply: (tr, value) => {
             const meta = tr.getMeta(todoDueKey) as Partial<DueState> | undefined;
             return meta ? { ...value, ...meta } : value;
@@ -262,9 +394,7 @@ export const todoDue = createExtension(({ editor, options }: ExtensionOptions<{ 
             const source = itemsOf(current.state.doc).find((item) => item.id === last.id);
             const due = readDue(map.get(last.id));
             if (!source || isChecked(source.node) || !due || map.has(made)) return;
-            const give = () => map.set(made, madeDue(due.day, new Date()));
-            if (map.doc) map.doc.transact(give, TODO_DUE);
-            else give();
+            set(made, madeDue(due.day, new Date()));
           },
         }),
       }),
