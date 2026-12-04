@@ -10,6 +10,7 @@ import {
 } from "./_generated/server";
 import { PULL_BYTE_BUDGET, SNAPSHOT_INLINE_LIMIT } from "./lib/constants";
 import { uploadedSize } from "./lib/files";
+import { exceedsQuota } from "./lib/quota";
 import { openSeq } from "./lib/seq";
 import { requireUser } from "./lib/user";
 
@@ -186,6 +187,11 @@ export const compact = mutation({
       ? await uploadedSize(ctx, args.storageId)
       : (args.payload?.byteLength ?? null);
     if (size === null) return { status: "rejected" as const, reason: "missingUpload" };
+    if (exceedsQuota(user, size - note.bodyBytes)) {
+      // Not this snapshot's to keep, and nothing else holds it (uploadedSize).
+      if (args.storageId) await ctx.storage.delete(args.storageId);
+      return { status: "rejected" as const, reason: "quotaExceeded" };
+    }
 
     const seq = await openSeq(ctx, user._id);
     const now = Date.now();

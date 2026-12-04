@@ -64,8 +64,9 @@ async function keep(
     ...(iv ? { iv: toArrayBuffer(iv) } : {}),
     ...(beforeRestore ? { beforeRestore } : {}),
   });
-  // Kept, or another device kept one a moment ago: none due for a while either way.
-  if (result.status === "ok" || result.reason === "tooSoon") {
+  // Kept, or another device kept one a moment ago, or one this large is not
+  // kept (far past what the note is counted as): none due for a while either way.
+  if (result.status === "ok" || result.reason === "tooSoon" || result.reason === "tooLarge") {
     await setMeta(SAVED_AT, { ...(await savedAt()), [noteId]: Date.now() });
   }
   return result.status === "ok";

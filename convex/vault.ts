@@ -11,6 +11,7 @@ import { uploadedSize } from "./lib/files";
 import { systemOf } from "./lib/folders";
 import { isNewer } from "./lib/hlc";
 import { sealedV, stampV } from "./lib/ops";
+import { exceedsQuota } from "./lib/quota";
 import { type SeqWriter, openSeq } from "./lib/seq";
 import { getUser, requireUser } from "./lib/user";
 import { dropVersions } from "./versions";
@@ -388,6 +389,33 @@ const attachmentSwapV = v.array(
   }),
 );
 
+/** The note's own files a swap replaces (swapAttachments): only these are taken. */
+const swappable = (row: Doc<"attachments"> | null, noteId: string): row is Doc<"attachments"> =>
+  row !== null && row.status === "committed" && row.noteId === noteId;
+
+/**
+ * How many bytes {@link swapAttachments} would add, read before anything is
+ * written, so a swap past the quota is refused whole (exceedsQuota).
+ */
+async function swapGrowth(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  noteId: string,
+  swaps: Swap[],
+): Promise<number> {
+  let delta = 0;
+  for (const swap of swaps) {
+    const row = await ctx.db
+      .query("attachments")
+      .withIndex("by_user_attachment", (q) =>
+        q.eq("userId", userId).eq("attachmentId", swap.attachmentId),
+      )
+      .unique();
+    if (swappable(row, noteId)) delta += swap.bytes - row.bytes;
+  }
+  return delta;
+}
+
 async function swapAttachments(
   ctx: MutationCtx,
   userId: Id<"users">,
@@ -405,7 +433,7 @@ async function swapAttachments(
       )
       .unique();
     // Only the note's own files: another note's is not this lock's to change.
-    if (!row || row.status !== "committed" || row.noteId !== noteId) continue;
+    if (!swappable(row, noteId)) continue;
     if (row.storageId) await ctx.storage.delete(row.storageId);
     delta += swap.bytes - row.bytes;
     await ctx.db.patch(row._id, {
@@ -483,6 +511,10 @@ export const lockNote = mutation({
     if (leftover) return { status: "rejected" as const, reason: leftover };
     const sized = await measured(ctx, args.snapshot, args.attachments);
     if (sized === "missingUpload") return { status: "rejected" as const, reason: sized };
+    const growth = await swapGrowth(ctx, user._id, args.noteId, sized.swaps);
+    if (exceedsQuota(user, sized.snapshot.size - note.bodyBytes + growth)) {
+      return { status: "rejected" as const, reason: "quotaExceeded" };
+    }
 
     const seq = await openSeq(ctx, user._id);
     await replaceBody(
@@ -567,6 +599,10 @@ export const unlockNote = mutation({
     }
     const sized = await measured(ctx, args.snapshot, args.attachments);
     if (sized === "missingUpload") return { status: "rejected" as const, reason: sized };
+    const growth = await swapGrowth(ctx, user._id, args.noteId, sized.swaps);
+    if (exceedsQuota(user, sized.snapshot.size - note.bodyBytes + growth)) {
+      return { status: "rejected" as const, reason: "quotaExceeded" };
+    }
 
     const seq = await openSeq(ctx, user._id);
     await replaceBody(
@@ -701,6 +737,9 @@ export const lockAttachments = mutation({
       args.attachments.filter((a) => own.has(a.attachmentId)),
     );
     if (sized === "missingUpload") return { status: "rejected" as const, reason: sized };
+    if (exceedsQuota(user, await swapGrowth(ctx, user._id, args.noteId, sized.swaps))) {
+      return { status: "rejected" as const, reason: "quotaExceeded" };
+    }
 
     const seq = await openSeq(ctx, user._id);
     const delta = await swapAttachments(ctx, user._id, args.noteId, seq, true, sized.swaps);

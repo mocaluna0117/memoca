@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type MutationCtx, internalMutation, mutation, query } from "./_generated/server";
 import { uploadedSize } from "./lib/files";
+import { maxVersionBytes } from "./lib/quota";
 import { requireUser } from "./lib/user";
 import { VERSION_GAP_MS, VERSION_KEEP_MS, versionsToDrop } from "./lib/versions";
 
@@ -62,6 +63,7 @@ export const save = mutation({
     }
     const size = await uploadedSize(ctx, args.storageId);
     if (size === null) return refuse("missingUpload");
+    if (size > maxVersionBytes(note)) return refuse("tooLarge");
 
     await ctx.db.insert("noteVersions", {
       userId: user._id,
