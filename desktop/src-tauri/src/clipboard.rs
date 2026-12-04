@@ -66,13 +66,31 @@ fn write(folder: &Path, images: &[Image]) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
+/// The kinds of image the page sends as they are (copy-image.ts, SHARED_TYPES);
+/// any other it sends as PNG.
+const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+/// Characters that change how a name reads without being seen: right to left
+/// (U+202E makes "請求書<U+202E>gnp.exe" show as "請求書exe.png") and zero-width ones.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+    )
+}
+
 /// The name as a file may have it: no folders, nothing Windows refuses, not
-/// too long; 画像-n.png if nothing is left.
+/// too long, nothing unseen; 画像-n.png if nothing is left. Always an image's
+/// extension: any script on the site may call this, and a pasted file is
+/// opened as its extension says (an .exe, a .url Explorer reads at once),
+/// without the warning a downloaded one gets.
 fn file_name(name: &str, index: usize) -> String {
     let kept: String = name
         .chars()
         .filter(|c| {
-            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            !c.is_control()
+                && !is_invisible(*c)
+                && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
         })
         .collect();
     let kept = kept
@@ -80,7 +98,11 @@ fn file_name(name: &str, index: usize) -> String {
         .trim_start_matches('.')
         .trim_end_matches(['.', ' ']);
     let (stem, ext) = match kept.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem, ext),
+        Some((stem, ext))
+            if !stem.is_empty() && IMAGE_EXTENSIONS.contains(&ext.to_lowercase().as_str()) =>
+        {
+            (stem, ext)
+        }
         _ => (kept, "png"),
     };
     let stem: String = stem.chars().take(80).collect();
@@ -247,6 +269,16 @@ mod tests {
         assert_eq!(file_name("", 2), "画像-3.png");
         assert_eq!(file_name(".png", 0), "png.png");
         assert_eq!(file_name("名前", 0), "名前.png");
+        assert_eq!(file_name("写真.JPG", 0), "写真.JPG");
+    }
+
+    #[test]
+    fn only_an_image_s_extension() {
+        assert_eq!(file_name("請求書.pdf.exe", 0), "請求書.pdf.exe.png");
+        assert_eq!(file_name("link.url", 0), "link.url.png");
+        assert_eq!(file_name("a.scf", 0), "a.scf.png");
+        assert_eq!(file_name("請求書\u{202E}gnp.exe", 0), "請求書gnp.exe.png");
+        assert_eq!(file_name("a\u{200B}b.webp", 0), "ab.webp");
     }
 
     #[test]
