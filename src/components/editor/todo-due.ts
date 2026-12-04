@@ -10,6 +10,7 @@ import {
   type Bucket,
   TODO_DUE,
   bucketOf,
+  dayOf,
   dueOf,
   formatDue,
   readDue,
@@ -170,18 +171,18 @@ function addButton(bucket: Bucket, onAdd: (bucket: Bucket) => void) {
 }
 
 /**
- * 今日 with no item under it (see emptyTodayAt): its heading, and its +, on
+ * A heading with no item under it (see emptyAt): its words, and its +, on
  * a line of their own between the items. Its words drawn as the other
  * headings' are (globals.css), not text the caret goes into with ↓ and ↑.
  */
-function emptyHeading(onAdd: (bucket: Bucket) => void) {
+function emptyHeading(bucket: Bucket, onAdd: (bucket: Bucket) => void) {
   return (view: EditorView) => {
     const line = document.createElement("div");
-    line.className = "todo-empty-heading";
+    line.className = `todo-empty-heading todo-empty-${bucket}`;
     line.contentEditable = "false";
-    line.dataset.todoEmpty = "today";
-    line.dataset.todoGroup = BUCKET_LABEL.today;
-    line.append(addButton("today", onAdd)(view));
+    line.dataset.todoEmpty = bucket;
+    line.dataset.todoGroup = BUCKET_LABEL[bucket];
+    line.append(addButton(bucket, onAdd)(view));
     return line;
   };
 }
@@ -228,16 +229,35 @@ function rowsOf(doc: Node, dues: ReadonlyMap<string, string>, now: Date): Row[] 
   return rows;
 }
 
+/** The headings shown with no item under them, so that one can be added there all the same. */
+const SHOWN_EMPTY = ["today", "tomorrow", "week"] as const satisfies readonly Bucket[];
+
 /**
- * Where 今日 goes with no item under it, so that one can be added there
- * all the same: while there are headings (an item to do has a due) and
- * none is 今日, after the items under 期限切れ (at the top, with none),
- * before those under the next heading, or the done. The place in the list
- * (between its items), or null where it is not shown.
+ * The day an item added under an empty heading is given (at its end, see
+ * madeDue): today, tomorrow, or, under 今週, its last, Sunday ("by the end
+ * of the week"). Null for 今週 on a Saturday or a Sunday, with no day of
+ * its own left in the week (Sunday is 明日, or 今日).
  */
-function emptyTodayAt(doc: Node, rows: Row[]): number | null {
-  if (!rows.some((row) => row.heading) || rows.some((row) => row.heading === "today")) return null;
-  const next = rows.find((row) => row.done || (row.heading !== null && row.heading !== "overdue"));
+function emptyDay(bucket: Bucket, now: Date): Date | null {
+  const after = (days: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+  const day =
+    bucket === "today" ? after(0) : bucket === "tomorrow" ? after(1) : bucket === "week" ? after((7 - now.getDay()) % 7) : null;
+  return day && bucketOf(dayOf(day), now) === bucket ? day : null;
+}
+
+/**
+ * Where a heading of SHOWN_EMPTY goes with no item under it, so that one
+ * can be added there all the same: while there are headings (an item to
+ * do has a due) and none is it, in its place among them, after the items
+ * under those before it (at the top, with none), before those under the
+ * next, or the done. The place in the list (between its items), or null
+ * where it is not shown.
+ */
+function emptyAt(doc: Node, rows: Row[], bucket: Bucket, now: Date): number | null {
+  if (!(SHOWN_EMPTY as readonly Bucket[]).includes(bucket) || !emptyDay(bucket, now)) return null;
+  if (!rows.some((row) => row.heading) || rows.some((row) => row.heading === bucket)) return null;
+  const rank = BUCKETS.indexOf(bucket);
+  const next = rows.find((row) => row.done || (row.heading !== null && BUCKETS.indexOf(row.heading) > rank));
   return next ? next.pos : 1 + doc.firstChild!.content.size;
 }
 
@@ -246,8 +266,8 @@ function emptyTodayAt(doc: Node, rows: Row[]): number | null {
  * (after the last one's details), the caret in it, given the due Enter at
  * the end of that last one gives an item it makes (madeDue): 今日's or
  * 明日's day, or, under 今週 or それ以降, the day of the last item there of
- * it; none under 期日なし. Under 今日 with no item (see emptyTodayAt), the
- * first there, at today's end. Where the last is an empty one already (no
+ * it; none under 期日なし. Under 今日, 明日 or 今週 with no item (see
+ * emptyAt), the first there, at the end of today, tomorrow or this week. Where the last is an empty one already (no
  * details, under its own heading), the caret goes into it, and no other is
  * made. The change, and the due to set (with the change's id), or null where
  * there is no such heading, or it is 期限切れ (an item is not made late).
@@ -274,8 +294,9 @@ export function addUnder(
   };
   const start = rows.findIndex((row) => row.heading === bucket);
   if (start < 0) {
-    const at = bucket === "today" ? emptyTodayAt(state.doc, rows) : null;
-    return at === null ? null : make(at, madeDue(new Date(now.getFullYear(), now.getMonth(), now.getDate()), now));
+    const at = emptyAt(state.doc, rows, bucket, shownAt);
+    const day = emptyDay(bucket, now);
+    return at === null || !day ? null : make(at, madeDue(day, now));
   }
   let end = start + 1;
   while (end < rows.length && !rows[end]!.heading && !rows[end]!.done) end += 1;
@@ -295,8 +316,8 @@ export function addUnder(
  * 23:59"), red when it is late and orange today, or, on the caret's item
  * and one the pointer is over, a calendar to give it one; and over the
  * items to do, headings by their dues (see rowsOf), each but 期限切れ with
- * a + at its right, to add an item under it; 今日's, with no item under it
- * too (see emptyTodayAt).
+ * a + at its right, to add an item under it; 今日's, 明日's and 今週's
+ * with no item under them too (see emptyAt).
  */
 function decorate(state: EditorState): DecorationSet {
   const own = todoDueKey.getState(state);
@@ -305,12 +326,14 @@ function decorate(state: EditorState): DecorationSet {
   const caret = caretIndex(state);
   const items = rowsOf(state.doc, own.dues, now);
   const decorations: Decoration[] = [];
-  const emptyToday = emptyTodayAt(state.doc, items);
-  if (emptyToday !== null) {
+  for (const bucket of SHOWN_EMPTY) {
+    const at = emptyAt(state.doc, items, bucket, now);
+    if (at === null) continue;
     decorations.push(
-      Decoration.widget(emptyToday, emptyHeading(own.onAdd), {
-        side: -1,
-        key: "empty:today",
+      Decoration.widget(at, emptyHeading(bucket, own.onAdd), {
+        // Two or three at one place: in the headings' order.
+        side: BUCKETS.indexOf(bucket) - BUCKETS.length,
+        key: `empty:${bucket}`,
         ignoreSelection: true,
         stopEvent: () => true,
       }),

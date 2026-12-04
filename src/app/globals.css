@@ -1036,16 +1036,20 @@
   background: var(--accent);
   color: var(--accent-foreground);
 }
-/* 今日 with no item under it (todo-due's emptyTodayAt): a line of its own
-   between the items, as a heading over one is, its + in the middle of it. */
+/* 今日, 明日 or 今週 with no item under it (todo-due's emptyAt): a line of
+   its own between the items, as a heading over one is, its + in the middle
+   of it. */
 .memoca-todo .bn-editor > .bn-block-group > .todo-empty-heading {
   position: relative;
   margin: 0.875rem 0 0.25rem;
   font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.5;
-  color: var(--todo-today);
+  color: var(--muted-foreground);
   user-select: none;
+}
+.memoca-todo .bn-editor > .bn-block-group > .todo-empty-heading.todo-empty-today {
+  color: var(--todo-today);
 }
 .memoca-todo .bn-editor > .bn-block-group > .todo-empty-heading::before {
   content: attr(data-todo-group);

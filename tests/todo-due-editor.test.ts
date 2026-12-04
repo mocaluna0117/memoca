@@ -2,7 +2,7 @@ import { BlockNoteEditor } from "@blocknote/core";
 import { TextSelection } from "prosemirror-state";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
-import { TODO_SORT, todoDue } from "@/components/editor/todo-due";
+import { TODO_SORT, todoDue, todoDueKey } from "@/components/editor/todo-due";
 import { listKeys } from "@/components/editor/list-keys";
 import { TODO_TIDY, todoOnly } from "@/components/editor/todo-only";
 import { DUE_MAP } from "@/lib/quick/todo-due";
@@ -239,8 +239,11 @@ describe("a heading's +", () => {
     });
     await settle();
     sort();
+    // 明日 and 今週 with no item under them too (see below).
     expect([...host.querySelectorAll(".todo-add")].map((button) => button.getAttribute("aria-label"))).toEqual([
       "今日に追加",
+      "明日に追加",
+      "今週に追加",
       "それ以降に追加",
       "期日なしに追加",
     ]);
@@ -339,7 +342,7 @@ describe("a heading's +", () => {
     expect(shown().at(-1)).toBe("面談");
   });
 
-  test("今日 with no item under it is shown all the same, with its +, after 期限切れ, while there are headings", async () => {
+  test("今日, 明日 and 今週 with no item under them are shown all the same, with their +, in their places, while there are headings", async () => {
     items(["[ ] 牛乳", "[ ] 卵"]);
     expect(shownWithEmpty()).toEqual(["牛乳", "卵"]);
     items(["[ ] SPI", "[ ] ES", "[ ] カプコン", "[x] 済んだ"], { SPI: "2026-11-08", ES: "2026-11-30" });
@@ -348,21 +351,43 @@ describe("a heading's +", () => {
     expect(shownWithEmpty()).toEqual([
       "【期限切れ】SPI 11/8(日)",
       "【今日】（空）",
+      "【明日】（空）",
+      "【今週】（空）",
       "【それ以降】ES 11/30(月)",
       "【期日なし】カプコン",
       "済んだ",
     ]);
     expect(plus("today")?.getAttribute("aria-label")).toBe("今日に追加");
-    // Its words drawn, not text the caret could go into.
-    expect(host.querySelector(".todo-empty-heading")?.textContent).toBe("");
+    // Their words drawn, not text the caret could go into.
+    expect([...host.querySelectorAll(".todo-empty-heading")].map((line) => line.textContent)).toEqual(["", "", ""]);
     // With none late: at the top.
     dues.delete(idOf("SPI"));
     await vi.waitFor(() => expect(shownWithEmpty()).not.toContain("【期限切れ】SPI 11/8(日)"));
     sort();
-    expect(shownWithEmpty()).toEqual(["【今日】（空）", "【それ以降】ES 11/30(月)", "【期日なし】SPI", "カプコン", "済んだ"]);
+    expect(shownWithEmpty()).toEqual([
+      "【今日】（空）",
+      "【明日】（空）",
+      "【今週】（空）",
+      "【それ以降】ES 11/30(月)",
+      "【期日なし】SPI",
+      "カプコン",
+      "済んだ",
+    ]);
+    // One with items: the others each side of it.
+    dues.set(idOf("カプコン"), "2026-11-10");
+    await vi.waitFor(() => expect(shownWithEmpty().some((line) => line.endsWith("カプコン 11/10(火)"))).toBe(true));
+    sort();
+    expect(shownWithEmpty()).toEqual([
+      "【今日】（空）",
+      "【明日】カプコン 11/10(火)",
+      "【今週】（空）",
+      "【それ以降】ES 11/30(月)",
+      "【期日なし】SPI",
+      "済んだ",
+    ]);
   });
 
-  test("its + makes the first item under 今日, at today's end, where the empty heading was", async () => {
+  test("their + makes the first item under them, at the end of today, tomorrow, or this week (Sunday), where the empty heading was", async () => {
     items(["[ ] SPI", "[ ] ES", "[ ] カプコン"], { SPI: "2026-11-08", ES: "2026-11-30" });
     await settle();
     sort();
@@ -371,22 +396,73 @@ describe("a heading's +", () => {
     expect(shownWithEmpty()).toEqual([
       "【期限切れ】SPI 11/8(日)",
       "【今日】面接の準備 11/9(月) 23:59",
+      "【明日】（空）",
+      "【今週】（空）",
+      "【それ以降】ES 11/30(月)",
+      "【期日なし】カプコン",
+    ]);
+    plus("week")!.click();
+    view().dispatch(view().state.tr.insertText("説明会の予約"));
+    plus("tomorrow")!.click();
+    view().dispatch(view().state.tr.insertText("お礼のメール"));
+    expect(shownWithEmpty()).toEqual([
+      "【期限切れ】SPI 11/8(日)",
+      "【今日】面接の準備 11/9(月) 23:59",
+      "【明日】お礼のメール 11/10(火) 23:59",
+      "【今週】説明会の予約 11/15(日) 23:59",
       "【それ以降】ES 11/30(月)",
       "【期日なし】カプコン",
     ]);
     expect(dues.get(idOf("面接の準備"))).toBe("2026-11-09T23:59");
-    // Its + now the heading's over the item, as any other.
+    expect(dues.get(idOf("お礼のメール"))).toBe("2026-11-10T23:59");
+    expect(dues.get(idOf("説明会の予約"))).toBe("2026-11-15T23:59");
+    // Their + now the headings' over the items, as any other.
     expect(host.querySelectorAll(".todo-empty-heading")).toHaveLength(0);
     expect(host.querySelectorAll('[data-todo-add="today"]')).toHaveLength(1);
+    // In order already: as they were, once put in order.
+    sort();
+    expect(shownWithEmpty()[3]).toBe("【今週】説明会の予約 11/15(日) 23:59");
   });
 
-  test("with every item to do late, empty 今日 goes after them, before the done; its item there too", async () => {
+  test("with every item to do late, the empty ones go after them, before the done; an item made there too", async () => {
     items(["[ ] SPI", "[x] 済んだ"], { SPI: "2026-11-08" });
     await settle();
-    expect(shownWithEmpty()).toEqual(["【期限切れ】SPI 11/8(日)", "【今日】（空）", "済んだ"]);
+    expect(shownWithEmpty()).toEqual(["【期限切れ】SPI 11/8(日)", "【今日】（空）", "【明日】（空）", "【今週】（空）", "済んだ"]);
     plus("today")!.click();
     view().dispatch(view().state.tr.insertText("ES"));
-    expect(shownWithEmpty()).toEqual(["【期限切れ】SPI 11/8(日)", "【今日】ES 11/9(月) 23:59", "済んだ"]);
+    expect(shownWithEmpty()).toEqual([
+      "【期限切れ】SPI 11/8(日)",
+      "【今日】ES 11/9(月) 23:59",
+      "【明日】（空）",
+      "【今週】（空）",
+      "済んだ",
+    ]);
+  });
+
+  test("an empty 今週 is not shown on a Saturday or a Sunday, with no day of its own left in the week", async () => {
+    items(["[ ] ES", "[ ] カプコン"], { ES: "2026-11-30" });
+    await settle();
+    const on = (date: Date) => {
+      vi.setSystemTime(date);
+      view().dispatch(view().state.tr.setMeta(todoDueKey, { now: date.getTime() }));
+    };
+    // Friday: Sunday is its own.
+    on(new Date(2026, 10, 13, 10, 0));
+    expect(shownWithEmpty()).toEqual([
+      "【今日】（空）",
+      "【明日】（空）",
+      "【今週】（空）",
+      "【それ以降】ES 11/30(月)",
+      "【期日なし】カプコン",
+    ]);
+    // Saturday: Sunday is 明日. Sunday: it is 今日, and 明日 next week's.
+    for (const day of [new Date(2026, 10, 14, 10, 0), new Date(2026, 10, 15, 10, 0)]) {
+      on(day);
+      expect(shownWithEmpty()).toEqual(["【今日】（空）", "【明日】（空）", "【それ以降】ES 11/30(月)", "【期日なし】カプコン"]);
+    }
+    plus("tomorrow")!.click();
+    view().dispatch(view().state.tr.insertText("面談"));
+    expect(dues.get(idOf("面談"))).toBe("2026-11-16T23:59");
   });
 
   test("keeps the focus where it is as it is pressed; with a word being written, lets the press end it, and makes the item once it is in", async () => {
