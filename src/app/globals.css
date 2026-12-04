@@ -915,7 +915,12 @@
 .memoca-todo
   .bn-editor
   > .bn-block-group
-  > .bn-block-outer:first-child:has(> .bn-block > .bn-block-content[data-checked="true"])::before {
+  > .bn-block-outer:first-child:has(> .bn-block > .bn-block-content[data-checked="true"])::before,
+.memoca-todo
+  .bn-editor
+  > .bn-block-group
+  > .todo-empty-heading
+  + .bn-block-outer:has(> .bn-block > .bn-block-content[data-checked="true"])::before {
   content: "完了";
   display: block;
   margin: 0.75rem 0 0.25rem;
@@ -1030,6 +1035,27 @@
 .memoca-todo .todo-add:hover {
   background: var(--accent);
   color: var(--accent-foreground);
+}
+/* 今日 with no item under it (todo-due's emptyTodayAt): a line of its own
+   between the items, as a heading over one is, its + in the middle of it. */
+.memoca-todo .bn-editor > .bn-block-group > .todo-empty-heading {
+  position: relative;
+  margin: 0.875rem 0 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--todo-today);
+  user-select: none;
+}
+.memoca-todo .bn-editor > .bn-block-group > .todo-empty-heading::before {
+  content: attr(data-todo-group);
+}
+.memoca-todo .bn-editor > .bn-block-group > .todo-empty-heading:first-child {
+  margin-top: 0;
+}
+.memoca-todo .todo-empty-heading > .todo-add {
+  top: calc(50% - 0.75rem);
+  bottom: auto;
 }
 
 /* On the window's own background, as the field was: not a box of the

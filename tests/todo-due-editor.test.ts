@@ -48,14 +48,20 @@ function items(lines: string[], due: Record<string, string> = {}) {
 /** Waits for the dues' change to reach the editor (it is told after the change). */
 const settle = () =>
   vi.waitFor(() => expect(host.querySelectorAll(".todo-due:not(.todo-due-add)").length).toBeGreaterThan(0));
-/** The list as it is on screen: each item's heading over it, if it has one, its text and its due. */
-const shown = () =>
-  [...host.querySelectorAll(".bn-editor > .bn-block-group > .bn-block-outer")].map((outer) => {
-    const heading = outer.getAttribute("data-todo-group");
-    const text = outer.querySelector(".bn-inline-content")?.textContent ?? "";
-    const due = outer.querySelector(":scope > .bn-block > .todo-due:not(.todo-due-add)")?.textContent;
-    return `${heading ? `【${heading}】` : ""}${text}${due ? ` ${due}` : ""}`;
-  });
+/** An item as it is on screen: its heading over it, if it has one, its text and its due. */
+const lineOf = (outer: Element) => {
+  const heading = outer.getAttribute("data-todo-group");
+  const text = outer.querySelector(".bn-inline-content")?.textContent ?? "";
+  const due = outer.querySelector(":scope > .bn-block > .todo-due:not(.todo-due-add)")?.textContent;
+  return `${heading ? `【${heading}】` : ""}${text}${due ? ` ${due}` : ""}`;
+};
+/** The list as it is on screen, item by item. */
+const shown = () => [...host.querySelectorAll(".bn-editor > .bn-block-group > .bn-block-outer")].map(lineOf);
+/** …and 今日 with no item under it, where it is among them. */
+const shownWithEmpty = () =>
+  [...host.querySelectorAll(".bn-editor > .bn-block-group > *")].map((child) =>
+    child.classList.contains("todo-empty-heading") ? `【${child.getAttribute("data-todo-group")}】（空）` : lineOf(child),
+  );
 const sort = () => view().dispatch(view().state.tr.setMeta(TODO_SORT, true));
 
 describe("the Todo's dues", () => {
@@ -331,6 +337,56 @@ describe("a heading's +", () => {
     // The caret in the last one made, under 期日なし.
     view().dispatch(view().state.tr.insertText("面談"));
     expect(shown().at(-1)).toBe("面談");
+  });
+
+  test("今日 with no item under it is shown all the same, with its +, after 期限切れ, while there are headings", async () => {
+    items(["[ ] 牛乳", "[ ] 卵"]);
+    expect(shownWithEmpty()).toEqual(["牛乳", "卵"]);
+    items(["[ ] SPI", "[ ] ES", "[ ] カプコン", "[x] 済んだ"], { SPI: "2026-11-08", ES: "2026-11-30" });
+    await settle();
+    sort();
+    expect(shownWithEmpty()).toEqual([
+      "【期限切れ】SPI 11/8(日)",
+      "【今日】（空）",
+      "【それ以降】ES 11/30(月)",
+      "【期日なし】カプコン",
+      "済んだ",
+    ]);
+    expect(plus("today")?.getAttribute("aria-label")).toBe("今日に追加");
+    // Its words drawn, not text the caret could go into.
+    expect(host.querySelector(".todo-empty-heading")?.textContent).toBe("");
+    // With none late: at the top.
+    dues.delete(idOf("SPI"));
+    await vi.waitFor(() => expect(shownWithEmpty()).not.toContain("【期限切れ】SPI 11/8(日)"));
+    sort();
+    expect(shownWithEmpty()).toEqual(["【今日】（空）", "【それ以降】ES 11/30(月)", "【期日なし】SPI", "カプコン", "済んだ"]);
+  });
+
+  test("its + makes the first item under 今日, at today's end, where the empty heading was", async () => {
+    items(["[ ] SPI", "[ ] ES", "[ ] カプコン"], { SPI: "2026-11-08", ES: "2026-11-30" });
+    await settle();
+    sort();
+    plus("today")!.click();
+    view().dispatch(view().state.tr.insertText("面接の準備"));
+    expect(shownWithEmpty()).toEqual([
+      "【期限切れ】SPI 11/8(日)",
+      "【今日】面接の準備 11/9(月) 23:59",
+      "【それ以降】ES 11/30(月)",
+      "【期日なし】カプコン",
+    ]);
+    expect(dues.get(idOf("面接の準備"))).toBe("2026-11-09T23:59");
+    // Its + now the heading's over the item, as any other.
+    expect(host.querySelectorAll(".todo-empty-heading")).toHaveLength(0);
+    expect(host.querySelectorAll('[data-todo-add="today"]')).toHaveLength(1);
+  });
+
+  test("with every item to do late, empty 今日 goes after them, before the done; its item there too", async () => {
+    items(["[ ] SPI", "[x] 済んだ"], { SPI: "2026-11-08" });
+    await settle();
+    expect(shownWithEmpty()).toEqual(["【期限切れ】SPI 11/8(日)", "【今日】（空）", "済んだ"]);
+    plus("today")!.click();
+    view().dispatch(view().state.tr.insertText("ES"));
+    expect(shownWithEmpty()).toEqual(["【期限切れ】SPI 11/8(日)", "【今日】ES 11/9(月) 23:59", "済んだ"]);
   });
 
   test("keeps the focus where it is as it is pressed; with a word being written, lets the press end it, and makes the item once it is in", async () => {

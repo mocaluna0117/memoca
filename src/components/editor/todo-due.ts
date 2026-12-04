@@ -169,6 +169,23 @@ function addButton(bucket: Bucket, onAdd: (bucket: Bucket) => void) {
   };
 }
 
+/**
+ * 今日 with no item under it (see emptyTodayAt): its heading, and its +, on
+ * a line of their own between the items. Its words drawn as the other
+ * headings' are (globals.css), not text the caret goes into with ↓ and ↑.
+ */
+function emptyHeading(onAdd: (bucket: Bucket) => void) {
+  return (view: EditorView) => {
+    const line = document.createElement("div");
+    line.className = "todo-empty-heading";
+    line.contentEditable = "false";
+    line.dataset.todoEmpty = "today";
+    line.dataset.todoGroup = BUCKET_LABEL.today;
+    line.append(addButton("today", onAdd)(view));
+    return line;
+  };
+}
+
 /** Where the caret is, among the list's items: the index of the one it is in (in its details, too). */
 function caretIndex(state: EditorState): number {
   const { $from } = state.selection;
@@ -212,11 +229,25 @@ function rowsOf(doc: Node, dues: ReadonlyMap<string, string>, now: Date): Row[] 
 }
 
 /**
+ * Where 今日 goes with no item under it, so that one can be added there
+ * all the same: while there are headings (an item to do has a due) and
+ * none is 今日, after the items under 期限切れ (at the top, with none),
+ * before those under the next heading, or the done. The place in the list
+ * (between its items), or null where it is not shown.
+ */
+function emptyTodayAt(doc: Node, rows: Row[]): number | null {
+  if (!rows.some((row) => row.heading) || rows.some((row) => row.heading === "today")) return null;
+  const next = rows.find((row) => row.done || (row.heading !== null && row.heading !== "overdue"));
+  return next ? next.pos : 1 + doc.firstChild!.content.size;
+}
+
+/**
  * What a heading's + does: a new, empty item at the foot of those under it
  * (after the last one's details), the caret in it, given the due Enter at
  * the end of that last one gives an item it makes (madeDue): 今日's or
  * 明日's day, or, under 今週 or それ以降, the day of the last item there of
- * it; none under 期日なし. Where the last is an empty one already (no
+ * it; none under 期日なし. Under 今日 with no item (see emptyTodayAt), the
+ * first there, at today's end. Where the last is an empty one already (no
  * details, under its own heading), the caret goes into it, and no other is
  * made. The change, and the due to set (with the change's id), or null where
  * there is no such heading, or it is 期限切れ (an item is not made late).
@@ -230,8 +261,22 @@ export function addUnder(
   if (!own || bucket === "overdue") return null;
   const shownAt = new Date(own.now);
   const rows = rowsOf(state.doc, own.dues, shownAt);
+  /** An empty item put in at `at`, the caret in it, given `due`. */
+  const make = (at: number, due: string | null) => {
+    const id = uuidv4();
+    const { schema } = state;
+    const item = schema.nodes.blockContainer!.create({ id }, schema.nodes.checkListItem!.create({ checked: false }));
+    const tr = state.tr.insert(at, item);
+    tr.setSelection(TextSelection.create(tr.doc, at + 2)).scrollIntoView();
+    // Shown with its due at once, not a moment after (as the map tells it).
+    if (due) tr.setMeta(todoDueKey, { dues: new Map([...own.dues, [id, due]]) });
+    return { tr, due: due ? { id, due } : null };
+  };
   const start = rows.findIndex((row) => row.heading === bucket);
-  if (start < 0) return null;
+  if (start < 0) {
+    const at = bucket === "today" ? emptyTodayAt(state.doc, rows) : null;
+    return at === null ? null : make(at, madeDue(new Date(now.getFullYear(), now.getMonth(), now.getDate()), now));
+  }
   let end = start + 1;
   while (end < rows.length && !rows[end]!.heading && !rows[end]!.done) end += 1;
   const under = rows.slice(start, end);
@@ -242,15 +287,7 @@ export function addUnder(
   }
   const dated = [...under].reverse().find((row) => bucketOf(row.due, shownAt) === bucket);
   const day = bucket === "none" ? null : readDue(dated?.due)?.day;
-  const due = day ? madeDue(day, now) : null;
-  const id = uuidv4();
-  const { schema } = state;
-  const item = schema.nodes.blockContainer!.create({ id }, schema.nodes.checkListItem!.create({ checked: false }));
-  const at = last.pos + last.node.nodeSize;
-  tr.insert(at, item).setSelection(TextSelection.create(tr.doc, at + 2)).scrollIntoView();
-  // Shown with its due at once, not a moment after (as the map tells it).
-  if (due) tr.setMeta(todoDueKey, { dues: new Map([...own.dues, [id, due]]) });
-  return { tr, due: due ? { id, due } : null };
+  return make(last.pos + last.node.nodeSize, day ? madeDue(day, now) : null);
 }
 
 /**
@@ -258,7 +295,8 @@ export function addUnder(
  * 23:59"), red when it is late and orange today, or, on the caret's item
  * and one the pointer is over, a calendar to give it one; and over the
  * items to do, headings by their dues (see rowsOf), each but 期限切れ with
- * a + at its right, to add an item under it.
+ * a + at its right, to add an item under it; 今日's, with no item under it
+ * too (see emptyTodayAt).
  */
 function decorate(state: EditorState): DecorationSet {
   const own = todoDueKey.getState(state);
@@ -267,6 +305,17 @@ function decorate(state: EditorState): DecorationSet {
   const caret = caretIndex(state);
   const items = rowsOf(state.doc, own.dues, now);
   const decorations: Decoration[] = [];
+  const emptyToday = emptyTodayAt(state.doc, items);
+  if (emptyToday !== null) {
+    decorations.push(
+      Decoration.widget(emptyToday, emptyHeading(own.onAdd), {
+        side: -1,
+        key: "empty:today",
+        ignoreSelection: true,
+        stopEvent: () => true,
+      }),
+    );
+  }
   for (const [index, item] of items.entries()) {
     const end = item.pos + item.node.nodeSize;
     const classes: string[] = [];
