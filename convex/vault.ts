@@ -672,6 +672,7 @@ export const setFolderLock = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
     const folder = await ctx.db
       .query("folders")
       .withIndex("by_user_folder", (q) =>

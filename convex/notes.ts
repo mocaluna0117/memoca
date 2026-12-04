@@ -10,6 +10,7 @@ import {
 } from "./_generated/server";
 import { PULL_BYTE_BUDGET, SNAPSHOT_INLINE_LIMIT } from "./lib/constants";
 import { uploadedSize } from "./lib/files";
+import { withinLimits } from "./lib/limits";
 import { exceedsQuota } from "./lib/quota";
 import { openSeq } from "./lib/seq";
 import { requireUser } from "./lib/user";
@@ -163,6 +164,7 @@ export const compact = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
     const note = await findNote(ctx, user._id, args.noteId);
     if (!note || note.purged) {
       return { status: "rejected" as const, reason: "unknownNote" };

@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type MutationCtx, internalMutation, mutation, query } from "./_generated/server";
 import { uploadedSize } from "./lib/files";
+import { withinLimits } from "./lib/limits";
 import { maxVersionBytes } from "./lib/quota";
 import { requireUser } from "./lib/user";
 import { VERSION_GAP_MS, VERSION_KEEP_MS, versionsToDrop } from "./lib/versions";
@@ -48,6 +49,7 @@ export const save = mutation({
         await ctx.storage.delete(args.storageId);
       return { status: "rejected" as const, reason };
     };
+    if (!withinLimits(args)) return refuse("tooLong");
     const note = await ctx.db
       .query("notes")
       .withIndex("by_user_note", (q) => q.eq("userId", user._id).eq("noteId", args.noteId))
