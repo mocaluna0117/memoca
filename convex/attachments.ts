@@ -14,6 +14,7 @@ import { sealedV } from "./lib/ops";
 import { allNotesReported, isInUse, settleUse, unusedSince } from "./lib/refs";
 import { openSeq } from "./lib/seq";
 import { fileTombstone } from "./lib/files";
+import { withinLimits } from "./lib/limits";
 import { getConfig, requireUser } from "./lib/user";
 
 /**
@@ -43,6 +44,9 @@ export const reserve = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    if (!withinLimits(args)) {
+      return { status: "rejected" as const, reason: "tooLong", uploadUrl: null };
+    }
     const config = await getConfig(ctx);
     const now = Date.now();
 

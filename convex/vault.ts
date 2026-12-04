@@ -10,6 +10,7 @@ import {
 import { uploadedSize } from "./lib/files";
 import { systemOf } from "./lib/folders";
 import { isNewer } from "./lib/hlc";
+import { withinLimits } from "./lib/limits";
 import { sealedV, stampV } from "./lib/ops";
 import { exceedsQuota } from "./lib/quota";
 import { type SeqWriter, openSeq } from "./lib/seq";
@@ -474,6 +475,7 @@ export const lockNote = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
     const note = await ctx.db
       .query("notes")
       .withIndex("by_user_note", (q) => q.eq("userId", user._id).eq("noteId", args.noteId))
@@ -575,6 +577,7 @@ export const unlockNote = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
     const note = await ctx.db
       .query("notes")
       .withIndex("by_user_note", (q) => q.eq("userId", user._id).eq("noteId", args.noteId))

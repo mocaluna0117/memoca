@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type MutationCtx, mutation, query } from "./_generated/server";
 import {
@@ -12,6 +12,7 @@ import {
 import { uploadedSize } from "./lib/files";
 import { systemOf } from "./lib/folders";
 import { ZERO_STAMP, type Stamp, isFromTheFuture, isNewer } from "./lib/hlc";
+import { MAX_TEXT, withinLimits } from "./lib/limits";
 import { type Op, type OpResult, opV } from "./lib/ops";
 import { type SeqWriter, openSeq } from "./lib/seq";
 import { getUser, requireUser } from "./lib/user";
@@ -281,6 +282,9 @@ export const push = mutation({
   args: { deviceId: v.string(), ops: v.array(opV) },
   handler: async (ctx, { deviceId, ops }) => {
     const user = await requireUser(ctx);
+    if (deviceId.length > MAX_TEXT) {
+      throw new ConvexError({ code: "BAD_DEVICE", message: "端末の ID が長すぎます。" });
+    }
     const seq = await openSeq(ctx, user._id);
     const now = Date.now();
     const session: Session = { user, usedDelta: 0, reservedDelta: 0 };
@@ -288,7 +292,11 @@ export const push = mutation({
     const shouldCompact = new Set<string>();
 
     for (const op of ops) {
-      results.push(await applyOp(ctx, session, seq, deviceId, now, op, shouldCompact));
+      results.push(
+        withinLimits(op)
+          ? await applyOp(ctx, session, seq, deviceId, now, op, shouldCompact)
+          : reject(op.opId, "tooLong"),
+      );
     }
 
     if (session.usedDelta !== 0 || session.reservedDelta !== 0) {
