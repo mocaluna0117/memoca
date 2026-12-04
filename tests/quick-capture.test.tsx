@@ -209,7 +209,12 @@ vi.mock("@/components/folders/folder-picker", () => ({
       </div>
     ) : null,
 }));
-vi.mock("@/lib/sync/docs", () => ({ acquireDoc: h.acquire, releaseDoc: h.release, flushDoc: h.flush }));
+vi.mock("@/lib/sync/docs", () => ({
+  acquireDoc: h.acquire,
+  releaseDoc: h.release,
+  flushDoc: h.flush,
+  warmDoc: () => {},
+}));
 vi.mock("@/lib/build", () => ({ newBuildOut: h.newBuild }));
 vi.mock("@/lib/quick/shell", async (original) => ({
   ...(await original<typeof import("@/lib/quick/shell")>()),
