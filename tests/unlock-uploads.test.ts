@@ -7,6 +7,7 @@ import { seal } from "@/lib/crypto/primitives";
 import { prepareVault, vault } from "@/lib/crypto/vault";
 import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
+import { REF_PREFIX } from "@/lib/media/ref";
 import { acquireDoc, flushDoc, releaseDoc } from "@/lib/sync/docs";
 import { createNote } from "@/lib/sync/mutations";
 import { FRAGMENT } from "@/lib/sync/ydoc";
@@ -69,12 +70,15 @@ function serve(failing: Set<string>) {
   );
 }
 
-async function sealedFile(attachmentId: string, noteId: string, text: string) {
+/** A file kept encrypted, as the server holds it: `sealedAs`, the note its sealed meta names (none, as files sealed before it did). */
+async function sealedFile(attachmentId: string, noteId: string, text: string, sealedAs?: string) {
   const { key, wrapped } = await vault.createAttachmentKey(attachmentId);
   const body = await seal(key, new TextEncoder().encode(text), ctx.attachmentBody(attachmentId));
   const meta = await seal(
     key,
-    new TextEncoder().encode(JSON.stringify({ name: `${attachmentId}.jpg`, mime: "image/jpeg" })),
+    new TextEncoder().encode(
+      JSON.stringify({ name: `${attachmentId}.jpg`, mime: "image/jpeg", noteId: sealedAs }),
+    ),
     ctx.attachmentMeta(attachmentId),
   );
   await db().attachments.put({
@@ -96,7 +100,11 @@ async function sealedFile(attachmentId: string, noteId: string, text: string) {
   storage.set(urlOf(attachmentId), toArrayBuffer(body.ct));
 }
 
-async function lockedNoteWithFiles(server: ReturnType<typeof fakeConvex>) {
+/** A locked note showing these files (as image blocks), its own two among them. */
+async function lockedNoteWithFiles(
+  server: ReturnType<typeof fakeConvex>,
+  shows: string[] = ["att-1", "att-2"],
+) {
   (await prepareVault("correct horse battery staple", FAST_ARGON)).adopt();
   const noteId = await createNote({ folderId: null, title: "書類" });
   const doc = await acquireDoc(noteId);
@@ -108,6 +116,13 @@ async function lockedNoteWithFiles(server: ReturnType<typeof fakeConvex>) {
     para.insert(0, [new Y.XmlText("passport and bank statement")]);
     container.insert(0, [para]);
     group.insert(0, [container]);
+    for (const attachmentId of shows) {
+      const holder = new Y.XmlElement("blockContainer");
+      const image = new Y.XmlElement("image");
+      image.setAttribute("url", `${REF_PREFIX}${attachmentId}`);
+      holder.insert(0, [image]);
+      group.insert(group.length, [holder]);
+    }
   });
   await flushDoc(noteId);
   await releaseDoc(noteId);
@@ -158,4 +173,23 @@ test("an unlock that never reaches the server has what it sent let go of", async
     { storageIds: ["s1", "s2"] },
   ]);
   expect((await db().notes.get(noteId))!.locked).toBe(true);
+});
+
+test("only the files the note shows, and not one sealed as another note's, go up decrypted", async () => {
+  const server = fakeConvex(handlers(() => ({ status: "ok" })));
+  const noteId = await lockedNoteWithFiles(server, ["att-1", "att-2", "elsewhere"]);
+  // Said to be this note's: one it does not show, and one it shows sealed as another note's.
+  await sealedFile("unshown", noteId, "DIARY SCAN bytes");
+  await sealedFile("elsewhere", noteId, "CONTRACT bytes", "another-note");
+  serve(new Set());
+
+  expect(await unlockNote(server.client, noteId)).toEqual({ status: "ok" });
+  expect(posted.filter((text) => text.endsWith("bytes")).sort()).toEqual([
+    "BANK STATEMENT bytes",
+    "PASSPORT SCAN bytes",
+  ]);
+  const [call] = server.callsTo("vault:unlockNote");
+  expect(
+    (call!.args.attachments as { attachmentId: string }[]).map((a) => a.attachmentId).sort(),
+  ).toEqual(["att-1", "att-2"]);
 });

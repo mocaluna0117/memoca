@@ -414,7 +414,10 @@ export async function flushUploads(client: ConvexReactClient): Promise<void> {
         const sealed = await seal(key.key, plain, ctx.attachmentBody(item.attachmentId));
         const meta = await seal(
           key.key,
-          new TextEncoder().encode(JSON.stringify({ name: item.name, mime: item.mime })),
+          // The note it is sealed as, which only the vault can read (see vault/actions unlockOnce).
+          new TextEncoder().encode(
+            JSON.stringify({ name: item.name, mime: item.mime, noteId: item.noteId }),
+          ),
           ctx.attachmentMeta(item.attachmentId),
         );
         body = new Blob([toArrayBuffer(sealed.ct)], { type: "application/octet-stream" });

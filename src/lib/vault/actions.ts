@@ -22,7 +22,7 @@ import {
   withSwaps,
 } from "@/lib/media/relock-copies";
 import { reloadDoc, withDetachedDoc } from "@/lib/sync/docs";
-import { extractText, firstLine } from "@/lib/sync/ydoc";
+import { attachmentRefs, extractText, firstLine } from "@/lib/sync/ydoc";
 import { noteName } from "@/lib/note-name";
 import { consentToPlainCopiesOf } from "@/lib/vault/plain-consent";
 
@@ -292,12 +292,18 @@ async function unlockOnce(client: ConvexReactClient, noteId: string): Promise<Lo
   const text = await withDetachedDoc(noteId, (doc) => extractText(doc));
 
   const attachments = await database.attachments.where("noteId").equals(noteId).toArray();
+  // Only the files the note shows: its document, sealed, says which. Which
+  // note a file belongs to is otherwise only what its row says, which the
+  // server writes: another locked note's files, said to be this one's, went
+  // up decrypted with it.
+  const shown = new Set(await withDetachedDoc(noteId, (doc) => attachmentRefs(doc)));
   // Every file read and opened first, and only then any sent: one that could
   // not be fetched, after others had gone up decrypted, left those in storage
   // with the note still locked.
   const opened: { attachmentId: string; plain: Uint8Array; meta: { name: string; mime: string } }[] = [];
   for (const attachment of attachments) {
     if (attachment.status !== "committed" || !attachment.locked) continue;
+    if (!shown.has(attachment.attachmentId)) continue;
     if (!attachment.wrappedKey || !attachment.contentIv) continue;
     const urls = await within(
       client.query(api.attachments.urls, { attachmentIds: [attachment.attachmentId] }),
@@ -317,7 +323,10 @@ async function unlockOnce(client: ConvexReactClient, noteId: string): Promise<Lo
       new Uint8Array(attachment.contentIv),
       ctx.attachmentBody(attachment.attachmentId),
     );
-    let meta = { name: "file", mime: "application/octet-stream" };
+    let meta: { name: string; mime: string; noteId?: string } = {
+      name: "file",
+      mime: "application/octet-stream",
+    };
     if (attachment.metaSealed) {
       const raw = await open(
         attKey,
@@ -327,6 +336,8 @@ async function unlockOnce(client: ConvexReactClient, noteId: string): Promise<Lo
       );
       meta = JSON.parse(new TextDecoder().decode(raw)) as typeof meta;
     }
+    // Sealed as another note's (files sealed since name their note): not this one's to turn back.
+    if (meta.noteId !== undefined && meta.noteId !== noteId) continue;
     opened.push({ attachmentId: attachment.attachmentId, plain, meta });
   }
 
@@ -454,7 +465,7 @@ export async function uploadsUnderWay(noteId: string, plainOnly = false): Promis
  */
 export async function sealAttachments(
   client: ConvexReactClient,
-  attachments: { attachmentId: string; name: string | null; mime: string | null }[],
+  attachments: { attachmentId: string; noteId: string; name: string | null; mime: string | null }[],
 ): Promise<Record<string, unknown>[]> {
   const swaps: Record<string, unknown>[] = [];
   for (const attachment of attachments) {
@@ -479,7 +490,10 @@ export async function sealAttachments(
     const encrypted = await seal(attKey.key, plain, ctx.attachmentBody(attachment.attachmentId));
     const meta = await seal(
       attKey.key,
-      new TextEncoder().encode(JSON.stringify({ name: attachment.name, mime: attachment.mime })),
+      // The note it is sealed as, which only the vault can read (see unlockOnce).
+      new TextEncoder().encode(
+        JSON.stringify({ name: attachment.name, mime: attachment.mime, noteId: attachment.noteId }),
+      ),
       ctx.attachmentMeta(attachment.attachmentId),
     );
     const storageId = await uploadBytes(client, encrypted.ct, "application/octet-stream");
