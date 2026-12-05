@@ -132,6 +132,10 @@ async function hydrate(
   updates.sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER));
 
   const locked = note?.locked === true;
+  // Locked elsewhere, and the sealed body that came of it not here yet: what
+  // this device held before the lock is all it has of the note until then.
+  const sealedBodyAwaited =
+    locked && ((await database.bodies.get(noteId))?.keyEpoch ?? -1) < note!.keyEpoch;
   const vaultOpen = vault.isUnlocked;
   let leftOut = false;
   const key =
@@ -142,14 +146,24 @@ async function hydrate(
       : null;
 
   // Snapshots and incremental updates are sealed under different contexts, so
-  // the right one has to be named here or authentication fails.
+  // the right one has to be named here or authentication fails. `own`: an
+  // edit made on this device and not sent yet.
   const applyOne = async (
     kind: "snapshot" | "update",
     data: Uint8Array,
     iv: Uint8Array | undefined,
     epoch: number,
+    own = false,
   ) => {
     if (!iv) {
+      // A locked note's content is all sealed but for what was typed here
+      // while it was being locked, on its way to be sealed (the engine's
+      // rebaseNote), and what it held before the lock until the sealed body
+      // arrives. Anything else unsealed is what it held before (in the
+      // sealed body too), or written by whoever can write to the server,
+      // which has no key: not part of it.
+      const before = sealedBodyAwaited && epoch < note!.keyEpoch;
+      if (locked && !own && !before) return;
       Y.applyUpdate(doc, data, ORIGIN.load);
       return;
     }
@@ -173,7 +187,8 @@ async function hydrate(
     );
   }
   for (const update of updates) {
-    await applyOne("update", update.data, update.iv, update.keyEpoch).catch((cause: unknown) =>
+    const own = update.pushed === 0;
+    await applyOne("update", update.data, update.iv, update.keyEpoch, own).catch((cause: unknown) =>
       Promise.reject(
         unreadable(`編集 ${update.seq ?? "未送信"}（世代 ${update.keyEpoch}）`, cause),
       ),

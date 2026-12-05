@@ -128,6 +128,11 @@ export async function openVersion(
   const response = await fetch(got.url);
   if (!response.ok) throw new VersionUnavailableError("missing");
   let state: Uint8Array = new Uint8Array(await response.arrayBuffer());
+  // A locked note's versions are all sealed: its readable ones went with the
+  // lock. One unsealed was written by whoever can write to the server.
+  if (!got.iv && (await db().notes.get(got.noteId))?.locked) {
+    throw new VersionUnavailableError("missing");
+  }
   if (got.iv) {
     const note = await db().notes.get(got.noteId);
     if (!note?.wrappedKey) throw new VersionUnavailableError("missing");

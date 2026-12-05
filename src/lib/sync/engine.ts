@@ -588,6 +588,8 @@ export class SyncEngine {
 
     for (const update of incoming) {
       if (!update.iv) {
+        // Unsealed, for a locked note: not part of it (see hydrate in docs.ts).
+        if ((await db().notes.get(update.noteId))?.locked) continue;
         applyRemote(update.noteId, update.data);
         // This device's other windows with it open take it in too (see peers.ts).
         tellPeers({ kind: "update", noteId: update.noteId, update: update.data });
