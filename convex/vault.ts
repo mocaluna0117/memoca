@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type MutationCtx, mutation, query } from "./_generated/server";
 import {
@@ -97,6 +97,20 @@ export const record = query({
   },
 });
 
+/**
+ * What every change to the vault's record is held to: its parts no larger
+ * than what the app makes (48-byte keys, 12-byte nonces), and a few at a
+ * time. The record is read by every page load (users.me, vault.record), and
+ * each of these writes it whole: unchecked, one account could write a
+ * megabyte a call, as often as it liked.
+ */
+async function vaultWrite(ctx: MutationCtx, userId: Id<"users">, args: object): Promise<void> {
+  if (!withinLimits(args)) {
+    throw new ConvexError({ code: "INVALID", message: "金庫の記録が大きすぎます。" });
+  }
+  await spend(ctx, "vaultWrites", userId);
+}
+
 export const setup = mutation({
   args: {
     argon: v.object({ m: v.number(), t: v.number(), p: v.number() }),
@@ -107,6 +121,7 @@ export const setup = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    await vaultWrite(ctx, user._id, args);
     const existing = await ctx.db
       .query("vaults")
       .withIndex("by_user", (q) => q.eq("userId", user._id))
@@ -148,6 +163,7 @@ export const rewrap = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    await vaultWrite(ctx, user._id, args);
     const vault = await ctx.db
       .query("vaults")
       .withIndex("by_user", (q) => q.eq("userId", user._id))
@@ -187,6 +203,7 @@ export const markRecoveryChecked = mutation({
   args: { recWrapIv: v.bytes() },
   handler: async (ctx, { recWrapIv }) => {
     const user = await requireUser(ctx);
+    await vaultWrite(ctx, user._id, { recWrapIv });
     const vault = await ctx.db
       .query("vaults")
       .withIndex("by_user", (q) => q.eq("userId", user._id))
@@ -218,6 +235,7 @@ export const addPasskey = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    await vaultWrite(ctx, user._id, args);
     const vault = await ctx.db
       .query("vaults")
       .withIndex("by_user", (q) => q.eq("userId", user._id))
@@ -718,6 +736,7 @@ export const lockAttachments = mutation({
   args: { noteId: v.string(), attachments: attachmentSwapV },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
     const note = await ctx.db
       .query("notes")
       .withIndex("by_user_note", (q) => q.eq("userId", user._id).eq("noteId", args.noteId))

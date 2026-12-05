@@ -43,6 +43,12 @@ export const LIMITS = {
    * locked note. Each starts work that goes on after the call.
    */
   purges: { kind: "token bucket", rate: 600, period: HOUR, capacity: 100 },
+  /**
+   * Changes to the vault's record (vault.setup, rewrap, addPasskey,
+   * markRecoveryChecked): a new password, recovery key or passkey now and
+   * then.
+   */
+  vaultWrites: { kind: "token bucket", rate: 60, period: HOUR, capacity: 20 },
 } satisfies Record<string, RateLimitConfig & { capacity: number }>;
 
 export type LimitName = keyof typeof LIMITS;
@@ -89,9 +95,24 @@ export async function tryToSpend(
  * The bytes a value sent to a function weighs, about: its bytes and
  * strings, and a little for anything else.
  */
+/** The bytes a string is stored as: counted by its length, one of three was counted. */
+function utf8Length(text: string): number {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      bytes += 4;
+      index += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
 export function bytesIn(value: unknown, depth = 0): number {
   if (value instanceof ArrayBuffer) return value.byteLength;
-  if (typeof value === "string") return value.length;
+  if (typeof value === "string") return utf8Length(value);
   if (value === null || typeof value !== "object" || depth > 8) return 8;
   let total = 0;
   for (const item of Array.isArray(value) ? value : Object.values(value)) {

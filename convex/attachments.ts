@@ -1,7 +1,8 @@
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { internalMutation, mutation, query } from "./_generated/server";
+import { type MutationCtx, internalMutation, mutation, query } from "./_generated/server";
+import { nearLimit } from "./lib/budget";
 import {
   ALLOWED_MIME,
   MAX_REFS_PER_NOTE,
@@ -15,7 +16,7 @@ import { allNotesReported, isInUse, settleUse, unusedSince } from "./lib/refs";
 import { openSeq } from "./lib/seq";
 import { CLAIMS_REAPED, claimUpload, fileTombstone, reapClaims } from "./lib/files";
 import { withinLimits } from "./lib/limits";
-import { spend } from "./lib/rateLimits";
+import { PER_OP_BYTES, spend } from "./lib/rateLimits";
 import { getConfig, requireUser } from "./lib/user";
 
 /**
@@ -210,6 +211,8 @@ export const markReplaced = mutation({
     if (replaced.length > MAX_REPLACED_PER_CALL) {
       return { status: "rejected" as const, reason: "tooMany" };
     }
+    if (!withinLimits(replaced)) return { status: "rejected" as const, reason: "tooLong" };
+    await spend(ctx, "noteBytes", user._id, PER_OP_BYTES * (1 + replaced.length));
     const own = (attachmentId: string) =>
       ctx.db
         .query("attachments")
@@ -238,17 +241,41 @@ export const markReplaced = mutation({
   },
 });
 
+/** Reservations released per run; it runs again at once while there are more. */
+const REAP_BATCH = 200;
+
+/**
+ * Rows of every account's, read in order until `most` or until the
+ * transaction has read nearly what it may. Taken a count at a time, a
+ * hundred rows made large by one account read past what one transaction may:
+ * the run failed whole, every time, and nobody's were ever reached.
+ * `more` says the reading stopped short, for the caller to run again.
+ */
+async function readSome<T>(
+  ctx: MutationCtx,
+  rows: AsyncIterable<T>,
+  most: number,
+): Promise<{ rows: T[]; more: boolean }> {
+  const taken: T[] = [];
+  for await (const row of rows) {
+    taken.push(row);
+    if (taken.length >= most || (await nearLimit(ctx))) return { rows: taken, more: true };
+  }
+  return { rows: taken, more: false };
+}
+
 /** Releases quota held by uploads that never completed, and lets go of words of uploads past their time. Runs hourly. */
 export const reapReservations = internalMutation({
   args: {},
   handler: async (ctx) => {
     const now = Date.now();
-    const stale = await ctx.db
-      .query("attachments")
-      .withIndex("by_status_expires", (q) =>
-        q.eq("status", "reserved").lt("expiresAt", now),
-      )
-      .take(200);
+    const { rows: stale, more } = await readSome(
+      ctx,
+      ctx.db
+        .query("attachments")
+        .withIndex("by_status_expires", (q) => q.eq("status", "reserved").lt("expiresAt", now)),
+      REAP_BATCH,
+    );
 
     const releasedPerUser = new Map<Id<"users">, number>();
     for (const row of stale) {
@@ -266,9 +293,10 @@ export const reapReservations = internalMutation({
         });
       }
     }
-    // Words of uploads past their time, a run more if there are more.
+    // Words of uploads past their time, a run more if there are more. Every
+    // run releases what it read, so each goes further than the last.
     const reaped = await reapClaims(ctx);
-    if (reaped === CLAIMS_REAPED) {
+    if (more || reaped === CLAIMS_REAPED) {
       await ctx.scheduler.runAfter(0, internal.attachments.reapReservations, {});
     }
     return { released: stale.length, claimsReaped: reaped };
@@ -296,6 +324,9 @@ export const reportRefs = mutation({
     if (args.refs.length > MAX_REFS_PER_NOTE || args.refs.some((id) => id.length > 64)) {
       return { status: "rejected" as const, reason: "tooMany" };
     }
+    if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
+    // Counted as the edits it writes are: a row a file, called as often as liked.
+    await spend(ctx, "noteBytes", user._id, PER_OP_BYTES * (1 + args.refs.length));
     const note = await ctx.db
       .query("notes")
       .withIndex("by_user_note", (q) => q.eq("userId", user._id).eq("noteId", args.noteId))
@@ -349,14 +380,7 @@ export const sweepUnreferenced = internalMutation({
     const now = args.now ?? Date.now();
     const cutoff = now - UNREFERENCED_GRACE_MS;
 
-    const orphans = await ctx.db
-      .query("attachments")
-      .withIndex("by_status_expires", (q) => q.eq("status", "orphan"))
-      .take(SWEEP_BATCH);
-    for (const row of orphans) {
-      if (row.storageId) await ctx.storage.delete(row.storageId);
-      await ctx.db.delete("attachments", row._id);
-    }
+    const orphans = await deleteOrphans(ctx);
 
     const expired = ctx.db
       .query("attachments")
@@ -371,7 +395,7 @@ export const sweepUnreferenced = internalMutation({
     // reports cannot hold everyone else's deletions back; but only so far.
     for await (const row of expired) {
       scanned += 1;
-      if (scanned > SWEEP_BATCH * 10 || deleted >= SWEEP_BATCH) break;
+      if (scanned > SWEEP_BATCH * 10 || deleted >= SWEEP_BATCH || (await nearLimit(ctx))) break;
       if (row.status !== "committed" || row.deletedAt !== null) continue;
       if (await isInUse(ctx, row.userId, row.attachmentId)) {
         await ctx.db.patch("attachments", row._id, { unreferencedAt: null });
@@ -397,8 +421,32 @@ export const sweepUnreferenced = internalMutation({
       if (user) await ctx.db.patch("users", userId, { usedBytes: Math.max(0, user.usedBytes - bytes) });
     }
     for (const seq of writers.values()) await seq.commit();
-    return { orphans: orphans.length, deleted, waiting };
+    return { orphans, deleted, waiting };
   },
+});
+
+/**
+ * Deletes the rows, and any file, of uploads that never completed (released
+ * by the reaper): a batch, and another run at once while there are more.
+ * How many it deleted.
+ */
+async function deleteOrphans(ctx: MutationCtx): Promise<number> {
+  const { rows, more } = await readSome(
+    ctx,
+    ctx.db.query("attachments").withIndex("by_status_expires", (q) => q.eq("status", "orphan")),
+    SWEEP_BATCH,
+  );
+  for (const row of rows) {
+    if (row.storageId) await ctx.storage.delete(row.storageId);
+    await ctx.db.delete("attachments", row._id);
+  }
+  if (more) await ctx.scheduler.runAfter(0, internal.attachments.sweepOrphans, {});
+  return rows.length;
+}
+
+export const sweepOrphans = internalMutation({
+  args: {},
+  handler: async (ctx) => ({ orphans: await deleteOrphans(ctx) }),
 });
 
 /** Files let go of per call to {@link deleteUnusedNow}; the client asks again while there are more. */
@@ -420,6 +468,8 @@ export const deleteUnusedNow = mutation({
   args: {},
   handler: async (ctx) => {
     const user = await requireUser(ctx);
+    // Each call reads up to thousands of the account's rows.
+    await spend(ctx, "purges", user._id);
     if (!(await allNotesReported(ctx, user._id))) {
       return { status: "notReported" as const, deleted: 0, freed: 0, more: false };
     }

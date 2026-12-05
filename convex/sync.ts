@@ -12,7 +12,7 @@ import {
 import { uploadedSize } from "./lib/files";
 import { systemOf } from "./lib/folders";
 import { ZERO_STAMP, type Stamp, isFromTheFuture, isNewer } from "./lib/hlc";
-import { MAX_TEXT, withinLimits } from "./lib/limits";
+import { MAX_ID, withinLimits } from "./lib/limits";
 import { PER_OP_BYTES, bytesIn, spend } from "./lib/rateLimits";
 import { type Op, type OpResult, opV } from "./lib/ops";
 import { type SeqWriter, openSeq } from "./lib/seq";
@@ -283,7 +283,9 @@ export const push = mutation({
   args: { deviceId: v.string(), ops: v.array(opV) },
   handler: async (ctx, { deviceId, ops }) => {
     const user = await requireUser(ctx);
-    if (deviceId.length > MAX_TEXT) {
+    // Also a field name in syncHeads, which holds those to 1024 characters:
+    // past that, every later push of the account failed.
+    if (deviceId.length > MAX_ID) {
       throw new ConvexError({ code: "BAD_DEVICE", message: "端末の ID が長すぎます。" });
     }
     // Before anything is written: refused, the push writes nothing, and the

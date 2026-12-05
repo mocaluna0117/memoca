@@ -196,7 +196,8 @@ export const updateSettings = mutation({
       allowedRetention.includes(args.trashRetentionDays)
         ? { trashRetentionDays: args.trashRetentionDays }
         : {}),
-      ...(args.autoLockMinutes !== undefined
+      // Not a number (NaN) passed every comparison and was kept as it was.
+      ...(args.autoLockMinutes !== undefined && Number.isFinite(args.autoLockMinutes)
         ? { autoLockMinutes: Math.min(Math.max(args.autoLockMinutes, 1), 60) }
         : {}),
       ...(args.prefetchBodies !== undefined ? { prefetchBodies: args.prefetchBodies } : {}),
