@@ -666,6 +666,7 @@ describe("vault", () => {
       snapshot: { payload: new Uint8Array(8).buffer, size: 8 },
       attachments: [],
       ts: stamp(3000, DEVICE_1),
+proof: { ct: new ArrayBuffer(32), iv: new ArrayBuffer(12) },
     });
     expect(res.status).toBe("ok");
 
@@ -674,6 +675,52 @@ describe("vault", () => {
     expect(note.locked).toBe(false);
     expect(note.title).toBe("もう秘密ではない");
     expect(note.wrappedKey).toBeUndefined();
+    // The unlock's proof goes with the note to the other devices.
+    expect(note.unlockProof).toEqual({ ct: new ArrayBuffer(32), iv: new ArrayBuffer(12) });
+
+    // Locked again: the proof of the unlock before goes.
+    await as.mutation(api.vault.lockNote, {
+      noteId: "note-1",
+      keyEpoch: 3,
+      coversThroughSeq: 0,
+      wrappedKey: { ct: new Uint8Array(48).buffer, iv: new Uint8Array(12).buffer },
+      titleSealed: { ct: new Uint8Array(32).buffer, iv: new Uint8Array(12).buffer },
+      snapshot: { payload: new Uint8Array(8).buffer, size: 8, iv: new Uint8Array(12).buffer },
+      attachments: [],
+      ts: stamp(4000, DEVICE_1),
+    });
+    const relocked = (await pull(as, { since: 0 })).notes.find((n) => n.noteId === "note-1")!;
+    expect(relocked.unlockProof).toBeUndefined();
+  });
+
+  test("an unlock without its proof (a page from before) is refused, and nothing changes", async () => {
+    const t = setup();
+    await seedUser(t, AUTH_A);
+    const as = t.withIdentity({ subject: AUTH_A });
+    await as.mutation(api.sync.push, { deviceId: DEVICE_1, ops: [noteOp("n", "note-1")] });
+    await as.mutation(api.vault.lockNote, {
+      noteId: "note-1",
+      keyEpoch: 1,
+      coversThroughSeq: 0,
+      wrappedKey: { ct: new Uint8Array(48).buffer, iv: new Uint8Array(12).buffer },
+      titleSealed: { ct: new Uint8Array(32).buffer, iv: new Uint8Array(12).buffer },
+      snapshot: { payload: new Uint8Array(8).buffer, size: 8, iv: new Uint8Array(12).buffer },
+      attachments: [],
+      ts: stamp(2000, DEVICE_1),
+    });
+    const res = await as.mutation(api.vault.unlockNote, {
+      noteId: "note-1",
+      keyEpoch: 2,
+      coversThroughSeq: 0,
+      title: "もう秘密ではない",
+      preview: "本文",
+      snapshot: { payload: new Uint8Array(8).buffer, size: 8 },
+      attachments: [],
+      ts: stamp(3000, DEVICE_1),
+    });
+    expect(res).toEqual({ status: "rejected", reason: "updateRequired" });
+    const note = (await pull(as, { since: 0 })).notes.find((n) => n.noteId === "note-1")!;
+    expect(note).toMatchObject({ locked: true, keyEpoch: 1 });
   });
 });
 

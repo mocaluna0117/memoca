@@ -467,6 +467,7 @@ describe("note locks", () => {
       snapshot: { payload: new Uint8Array(8).buffer, size: 8 },
       attachments: [],
       ts: stamp(3000),
+      proof: { ct: new ArrayBuffer(32), iv: new ArrayBuffer(12) },
     });
     expect((await noteRow(t, "by-folder"))?.lockOrigin).toBeUndefined();
   });
@@ -596,6 +597,7 @@ describe("note locks", () => {
         snapshot: { storageId: body, size: 19 },
         attachments: [{ attachmentId: "a", storageId: file, bytes: 22, name: "p.jpg", mime: "image/jpeg" }],
         ts: stamp(3000),
+        proof: { ct: new ArrayBuffer(32), iv: new ArrayBuffer(12) },
       }),
     ).toEqual({ status: "rejected", reason: "behind" });
     expect([await left(body), await left(file)]).toEqual([false, false]);

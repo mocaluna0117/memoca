@@ -178,6 +178,12 @@ export default defineSchema({
      * Missing on notes locked before this was recorded.
      */
     lockOrigin: v.optional(v.union(v.literal("note"), v.literal("folder"))),
+    /**
+     * Sealed by the vault of the device that took the lock off, for this note
+     * and the epoch it was unlocked at: what tells another device the unlock
+     * was the person's (src/lib/vault/unlock-proof). Only while unlocked.
+     */
+    unlockProof: v.optional(sealed),
     deletedAt: v.union(v.number(), v.null()),
     purged: v.boolean(),
     /** When it was purged; as on folders. */

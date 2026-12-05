@@ -562,6 +562,7 @@ export const lockNote = mutation({
       keyEpoch: args.keyEpoch,
       wrappedKey: args.wrappedKey,
       lockOrigin: args.origin ?? "note",
+      unlockProof: undefined,
       title: null,
       titleSealed: args.titleSealed,
       preview: null,
@@ -594,6 +595,12 @@ export const unlockNote = mutation({
     snapshot: snapshotV,
     attachments: attachmentSwapV,
     ts: stampV,
+    /**
+     * The unlock sealed by this device's vault for the note and `keyEpoch`:
+     * kept with the note, for the person's other devices to check that the
+     * unlock was theirs. The server cannot make one.
+     */
+    proof: v.optional(sealedV),
   },
   handler: async (ctx, args): Promise<WriteOutcome> => {
     const user = await requireUser(ctx);
@@ -605,6 +612,9 @@ export const unlockNote = mutation({
     };
     await spend(ctx, "noteBytes", user._id, args.snapshot.payload?.byteLength ?? 0);
     if (!withinLimits(args)) return refuse("tooLong");
+    // A page from before unlock proofs, not loaded again yet: its unlock
+    // would be held as unproven by the person's other devices.
+    if (!args.proof) return refuse("updateRequired");
     const note = await ctx.db
       .query("notes")
       .withIndex("by_user_note", (q) => q.eq("userId", user._id).eq("noteId", args.noteId))
@@ -650,6 +660,7 @@ export const unlockNote = mutation({
       keyEpoch: args.keyEpoch,
       wrappedKey: undefined,
       lockOrigin: undefined,
+      unlockProof: args.proof,
       title: args.title,
       titleSealed: undefined,
       preview: args.preview,

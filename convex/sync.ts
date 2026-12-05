@@ -209,6 +209,7 @@ export function publicNote(n: Doc<"notes">) {
     snapshotSeq: n.snapshotSeq,
     refsThroughSeq: n.refsThroughSeq,
     lockOrigin: n.lockOrigin,
+    unlockProof: n.unlockProof,
     ts: n.ts,
     seq: n.seq,
     updatedAt: n.updatedAt,
