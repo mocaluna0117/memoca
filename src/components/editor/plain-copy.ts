@@ -33,7 +33,8 @@ function inUneditable(): boolean {
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed) return false;
   for (let node: globalThis.Node | null = selection.focusNode; node; node = node.parentElement) {
-    if (node instanceof HTMLElement && node.getAttribute("contenteditable") === "false") return true;
+    if (node instanceof HTMLElement && node.getAttribute("contenteditable") === "false")
+      return true;
   }
   return false;
 }
@@ -148,7 +149,10 @@ export function usePlainTextCopy(
           // what the copy wrote, as the browser's own write would be.
           void Promise.all(
             images.map(({ url, name }, index) =>
-              load(url).then(async (blob) => ({ ...(await asFile(blob, name, index)), print: printOf(blob) })),
+              load(url).then(async (blob) => ({
+                ...(await asFile(blob, name, index)),
+                print: printOf(blob),
+              })),
             ),
           )
             .then(async (files) => {
@@ -220,15 +224,29 @@ export function usePlainTextCopy(
       }
       text = null;
     };
+    // Blocks dragged out (by their handle, or an image chosen): BlockNote
+    // writes their HTML itself, as it is. Other apps are given it as a copy
+    // gives it them. Known by BlockNote's own type, which a drag of anything
+    // else does not have; done twice, the second time changes nothing.
+    const dragged = (event: DragEvent) => {
+      const data = event.dataTransfer;
+      if (!data?.types.includes("blocknote/html")) return;
+      const html = data.getData("text/html");
+      if (!html) return;
+      const plain = htmlForOtherApps(html);
+      if (plain !== html) data.setData("text/html", plain);
+    };
     for (const kind of ["copy", "cut"] as const) {
       document.addEventListener(kind, read, true);
       document.addEventListener(kind, write);
     }
+    document.addEventListener("dragstart", dragged);
     return () => {
       for (const kind of ["copy", "cut"] as const) {
         document.removeEventListener(kind, read, true);
         document.removeEventListener(kind, write);
       }
+      document.removeEventListener("dragstart", dragged);
     };
   }, [editor]);
 }

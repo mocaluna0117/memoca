@@ -227,3 +227,47 @@ test("what is copied names the files it shows, for a paste to know them by (plai
     } as unknown as DataTransfer),
   ).toEqual(["0190"]);
 });
+
+/** A drag as a browser starts it, with the data it carries. */
+function dragStart(target: EventTarget, given: [string, string][] = []) {
+  const data = new Map<string, string>(given);
+  const event = new Event("dragstart", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", {
+    value: {
+      get types() {
+        return [...data.keys()];
+      },
+      setData: (t: string, v: string) => data.set(t, v),
+      getData: (t: string) => data.get(t) ?? "",
+      clearData: () => data.clear(),
+      setDragImage: () => {},
+    },
+  });
+  target.dispatchEvent(event);
+  return data;
+}
+
+test("a block dragged out gives other apps its HTML as a copy does: no script it links to", async () => {
+  const { editor, view } = await setup();
+  editor.replaceBlocks(editor.document, [
+    { type: "paragraph", content: "上" },
+    {
+      type: "image",
+      props: { url: "javascript:alert(1)", showPreview: false, name: "請求書.pdf" },
+    },
+  ]);
+  const group = view.state.doc.firstChild!;
+  const imagePos = 1 + group.child(0).nodeSize + 1;
+  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, imagePos)));
+  // An image chosen and dragged: BlockNote writes its HTML itself.
+  const data = dragStart(view.dom);
+  expect(data.get("blocknote/html")).toBeTruthy();
+  expect(data.get("text/html")).toContain("請求書.pdf");
+  expect(data.get("text/html")).not.toContain("javascript:");
+});
+
+test("a drag of anything else is left as it is", async () => {
+  await setup();
+  const html = '<a href="javascript:alert(1)">x</a>';
+  expect(dragStart(document.body, [["text/html", html]]).get("text/html")).toBe(html);
+});
