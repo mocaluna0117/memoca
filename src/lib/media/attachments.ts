@@ -672,6 +672,11 @@ async function lookUp(client: ConvexReactClient, attachmentId: string): Promise<
 
   const row = await database.attachments.get(attachmentId);
   if (!row || row.status !== "committed") return null;
+  // A locked note's files are encrypted: one said to be plaintext is not
+  // shown, from whatever note shows it. Its note was locked elsewhere and its
+  // row has not reached this device yet (shown once it has), or the row is
+  // not what was stored.
+  if (!row.locked && (await database.notes.get(row.noteId))?.locked) return null;
 
   const urls = await client.query(api.attachments.urls, { attachmentIds: [attachmentId] });
   const remote = urls[attachmentId];

@@ -340,9 +340,9 @@ async function planCopies(
         if (!row.locked) continue;
       } else if (!row.locked && (await database.notes.get(row.noteId))?.locked === true) {
         // Marked plain while the note it belongs to is locked: sealed
-        // elsewhere and not heard of here yet, or about to be sealed by the
-        // repair pass. What the server holds may already be ciphertext, so
-        // it waits.
+        // elsewhere and not heard of here yet, or the row is not what was
+        // stored. What the server holds may already be ciphertext, and a
+        // locked note's file is not taken as plaintext, so it waits.
         outcome.pending += 1;
         continue;
       }

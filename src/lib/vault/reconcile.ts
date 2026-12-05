@@ -6,7 +6,6 @@ import { vault } from "@/lib/crypto/vault";
 import { db, getMeta, setMeta } from "@/lib/db";
 import { META, deviceId } from "@/lib/db/meta";
 import { purgeLockedBlobs } from "@/lib/media/attachments";
-import { purgeMediaCache } from "@/lib/media/media-cache";
 import { plainCopies, relockCopies, settleHeldCopies } from "@/lib/media/relock-copies";
 import { stamp } from "@/lib/sync/clock";
 import { openDoc, withDetachedDoc } from "@/lib/sync/docs";
@@ -14,7 +13,6 @@ import type { SyncEngine } from "@/lib/sync/engine";
 import { retireLockedTabs } from "@/lib/quick/locked-tabs";
 import { renameFolder } from "@/lib/sync/mutations";
 import { attachmentRefs } from "@/lib/sync/ydoc";
-import { sealAttachments } from "./actions";
 import { lockUncovered, resumeUnlockJob } from "./cascade";
 import { lockCoverage, needsLock } from "./model";
 
@@ -98,41 +96,6 @@ export async function clearInboxLock(client: ConvexReactClient): Promise<boolean
   if (result.status !== "ok") return false;
   await database.folders.update(inbox.folderId, { locked: false, ts: { ...inbox.ts, lock: ts } });
   return true;
-}
-
-/**
- * Encrypts files an earlier version left in plaintext on a locked note, and
- * swaps them in. Returns how many were fixed.
- */
-export async function lockPlaintextAttachments(client: ConvexReactClient): Promise<number> {
-  if (!vault.isUnlocked || (typeof navigator !== "undefined" && !navigator.onLine)) return 0;
-  const database = db();
-  const locked = new Set(
-    (await database.notes.filter((n) => n.locked && !n.purged).toArray()).map((n) => n.noteId),
-  );
-  const plain = (await database.attachments.toArray()).filter(
-    (a) => locked.has(a.noteId) && a.status === "committed" && !a.locked && a.deletedAt === null,
-  );
-  const byNote = new Map<string, typeof plain>();
-  for (const a of plain) byNote.set(a.noteId, [...(byNote.get(a.noteId) ?? []), a]);
-
-  let fixed = 0;
-  for (const [noteId, attachments] of byNote) {
-    try {
-      const swaps = await sealAttachments(client, attachments);
-      if (swaps.length === 0) continue;
-      const result = await client.mutation(api.vault.lockAttachments, {
-        noteId,
-        attachments: swaps as never,
-      });
-      if (result.status === "ok") fixed += swaps.length;
-    } catch {
-      // Offline, or the vault closed: the next pass tries again.
-    }
-  }
-  // The service worker may still hold the plaintext it fetched before.
-  if (fixed > 0) await purgeMediaCache();
-  return fixed;
 }
 
 /**
@@ -372,7 +335,6 @@ export type RepairReport = {
   namesRestored: number;
   notesLocked: number;
   unlockResumed: boolean;
-  attachmentsLocked: number;
   /** Files copied into locked notes that now have an encrypted copy there. */
   copiesLocked: number;
   /** Files copied into locked notes whose copy does not fit the allowance. */
@@ -403,7 +365,6 @@ export function repairLocks(
       namesRestored: 0,
       notesLocked: 0,
       unlockResumed: false,
-      attachmentsLocked: 0,
       copiesLocked: 0,
       copiesTooLarge: 0,
       plainCopies: 0,
@@ -421,7 +382,6 @@ export function repairLocks(
     const resumed = await resumeUnlockJob(client, engine).catch(() => null);
     report.unlockResumed = Boolean(resumed && resumed.total > 0 && resumed.pending.length === 0);
     report.notesLocked = await lockUncovered(client, engine).catch(() => 0);
-    report.attachmentsLocked = await lockPlaintextAttachments(client);
     const copies = await relockCopiedFiles(client).catch(() => ({ copied: 0, tooLarge: 0 }));
     report.copiesLocked = copies.copied;
     report.copiesTooLarge = copies.tooLarge;

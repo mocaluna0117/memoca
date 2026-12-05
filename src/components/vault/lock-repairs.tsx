@@ -61,9 +61,6 @@ export function LockRepairs() {
     if (report.unlockResumed) toast.success("フォルダのロックを外す処理を再開しました");
     if (report.notesLocked > 0)
       toast.success(`ロックが途中だったメモ ${report.notesLocked} 件をロックしました`);
-    if (report.attachmentsLocked > 0) {
-      toast.success(`ロックしたメモの添付ファイル ${report.attachmentsLocked} 件を暗号化しました`);
-    }
     if (report.copiesLocked > 0) {
       toast.success(
         `ほかのメモからロックしたメモにコピーされていた画像 ${report.copiesLocked} 件を、そのメモ用に暗号化しました`,

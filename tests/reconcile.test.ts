@@ -9,7 +9,6 @@ import type { Folder } from "@/lib/types";
 import {
   checkVaultHealth,
   clearInboxLock,
-  lockPlaintextAttachments,
   readVaultHealth,
   unsealFolderNames,
 } from "@/lib/vault/reconcile";
@@ -145,44 +144,5 @@ describe("repairs", () => {
     }
     expect(await db().blobs.get("secret")).toBeUndefined();
     expect(await db().blobs.get("open")).toBeDefined();
-  });
-
-  test("plaintext files left on a locked note are encrypted and swapped in", async () => {
-    await seedInbox();
-    const noteId = await createNote({ folderId: null });
-    await db().notes.update(noteId, { locked: true });
-    await db().attachments.put(attachment("left", noteId));
-    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
-      init?.method === "POST"
-        ? new Response(JSON.stringify({ storageId: "stored-1" }))
-        : new Response(new Uint8Array([1, 2, 3])),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    const purge = vi.fn(async () => true);
-    vi.stubGlobal("caches", { delete: purge });
-    const server = fakeConvex({
-      "attachments:urls": () => ({ left: "https://files.example/left" }),
-      "notes:snapshotUploadUrl": () => "https://upload.example",
-      "vault:lockAttachments": () => ({ status: "ok" }),
-    });
-    try {
-      expect(await lockPlaintextAttachments(server.client)).toBe(1);
-      expect(purge).toHaveBeenCalledWith("memoca-media");
-    } finally {
-      vi.unstubAllGlobals();
-    }
-    // Read for sealing only: the browser is not to keep the plaintext.
-    const download = fetchMock.mock.calls.find(([, init]) => init?.method !== "POST")!;
-    expect(download[1]).toMatchObject({ cache: "no-store" });
-    const swap = server.callsTo("vault:lockAttachments")[0]!.args as {
-      noteId: string;
-      attachments: { attachmentId: string; wrappedKey?: unknown; contentIv?: unknown }[];
-    };
-    expect(swap.noteId).toBe(noteId);
-    expect(swap.attachments[0]).toMatchObject({ attachmentId: "left", storageId: "stored-1" });
-    expect(swap.attachments[0]!.wrappedKey).toBeDefined();
-    // What was uploaded is not the plaintext.
-    const uploaded = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")![1]!.body as Blob;
-    expect(new Uint8Array(await uploaded.arrayBuffer())).not.toEqual(new Uint8Array([1, 2, 3]));
   });
 });

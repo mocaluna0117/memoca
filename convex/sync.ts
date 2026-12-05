@@ -778,6 +778,19 @@ async function applyAttachmentCommit(
     return reject(op.opId, "unknownAttachment");
   }
 
+  // A plaintext file for a note locked while it was on its way: the lock
+  // let an upload whose reservation had run out go (vault
+  // plaintextAttachmentsLeft). Not kept: the bytes go, and the device is
+  // told to start again, when it is told the note is locked and encrypts.
+  if (!row.locked && (await getNote(ctx, session.user._id, row.noteId))?.locked) {
+    if ((await uploadedSize(ctx, session.user._id, op.storageId)) !== null) {
+      await ctx.storage.delete(op.storageId);
+    }
+    await ctx.db.patch(row._id, { status: "orphan", expiresAt: null, seq: seq.next() });
+    session.reservedDelta -= row.reservedBytes;
+    return reject(op.opId, "reservationExpired");
+  }
+
   // Trust the file, not the client: the declared size was only a reservation.
   // And a file another row (a file, a snapshot, a version, anyone's) holds
   // already is not taken under this one: deleted under either, it would be

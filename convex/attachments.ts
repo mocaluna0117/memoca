@@ -108,6 +108,18 @@ export const reserve = mutation({
         status: "reserved",
         reservedBytes: args.bytes,
         expiresAt,
+        // As the file is now: one asked for in plaintext and then, its note
+        // locked meanwhile, encrypted (lockMismatch) is the encrypted one.
+        // Kept as it was, the row said plaintext of what was ciphertext.
+        mime: args.mime,
+        name: args.name,
+        metaSealed: args.metaSealed,
+        locked: args.locked,
+        wrappedKey: args.wrappedKey,
+        contentIv: args.contentIv,
+        width: args.width,
+        height: args.height,
+        category: args.category,
         seq: seq.next(),
       });
       await ctx.db.patch(user._id, {

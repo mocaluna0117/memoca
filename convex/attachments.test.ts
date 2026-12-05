@@ -1029,6 +1029,80 @@ describe("a file purged with its note", () => {
   });
 });
 
+describe("a file for a note locked while it was on its way", () => {
+  test("is not kept in plaintext: sent again, it is the encrypted one, and its row says so", async () => {
+    const t = setup();
+    const userId = await seedUser(t, AUTH_A);
+    const as = t.withIdentity({ subject: AUTH_A });
+    await pushNote(as, "a");
+    const base = {
+      attachmentId: "late-lock",
+      noteId: "a",
+      bytes: 100,
+      width: 1,
+      height: 1,
+      category: "image" as const,
+      sha256: ZEROS_100,
+    };
+    await as.mutation(api.attachments.reserve, {
+      ...base,
+      mime: "image/webp",
+      name: "late.webp",
+      locked: false,
+    });
+    // Locked on another device: the lock lets an upload whose reservation
+    // had run out go.
+    await t.run(async (ctx) => {
+      const note = await ctx.db
+        .query("notes")
+        .filter((q) => q.eq(q.field("noteId"), "a"))
+        .unique();
+      await ctx.db.patch(note!._id, { locked: true, keyEpoch: 1 });
+    });
+    const commit = async (opId: string) => {
+      const storageId = await t.run((ctx) => ctx.storage.store(new Blob([new Uint8Array(100)])));
+      const pushed = await as.mutation(api.sync.push, {
+        deviceId: "device-1",
+        ops: [{ kind: "attachment.commit", opId, attachmentId: "late-lock", storageId }],
+      });
+      return { storageId, result: pushed.results[0] };
+    };
+
+    const plain = await commit("commit-plain");
+    // Before: kept, a plaintext file of a locked note.
+    expect(plain.result).toMatchObject({ status: "rejected", reason: "reservationExpired" });
+    expect(await t.run((ctx) => ctx.storage.get(plain.storageId))).toBeNull();
+    expect(await file(t, "late-lock")).toMatchObject({ status: "orphan" });
+    expect(await t.run((ctx) => ctx.db.get(userId))).toMatchObject({ reservedBytes: 0 });
+
+    // The device is told the note is locked, and encrypts.
+    expect(
+      await as.mutation(api.attachments.reserve, {
+        ...base,
+        mime: "image/webp",
+        name: "late.webp",
+        locked: false,
+      }),
+    ).toMatchObject({ status: "rejected", reason: "lockMismatch" });
+    const sealed = { ct: new ArrayBuffer(8), iv: new ArrayBuffer(12) };
+    await as.mutation(api.attachments.reserve, {
+      ...base,
+      mime: null,
+      name: null,
+      locked: true,
+      wrappedKey: sealed,
+      metaSealed: sealed,
+      contentIv: new ArrayBuffer(12),
+    });
+    const encrypted = await commit("commit-sealed");
+    expect(encrypted.result).toMatchObject({ status: "ok" });
+    const row = await file(t, "late-lock");
+    // Before: the row kept saying plaintext, of what was now ciphertext.
+    expect(row).toMatchObject({ status: "committed", locked: true, name: null, mime: null });
+    expect(row?.wrappedKey).toBeDefined();
+  });
+});
+
 describe("the account's storage", () => {
   test("a recount leaves out files deleted since", async () => {
     const t = setup();

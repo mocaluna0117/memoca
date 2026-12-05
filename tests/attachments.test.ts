@@ -313,6 +313,27 @@ describe("resolveAttachment and the vault", () => {
     expect(await resolveAttachment(client, "photo-2")).toBeNull();
   });
 
+  test("a locked note's file said to be plaintext is not shown from the server, and is shown once its row says it is encrypted", async () => {
+    const client = server().client;
+    await lockedFile("secret-12");
+    const sealed = (await db().attachments.get("secret-12"))!;
+    await db().attachments.put({
+      ...sealed,
+      locked: false,
+      wrappedKey: undefined,
+      contentIv: undefined,
+      metaSealed: undefined,
+      name: "qr.png",
+      mime: "image/png",
+    });
+    // Before: storage's URL, whatever it held.
+    expect(await resolveAttachment(client, "secret-12")).toBeNull();
+
+    // Locked elsewhere with the file's row behind its note's: shown once it arrives.
+    await db().attachments.put(sealed);
+    expect(await resolveAttachment(client, "secret-12")).toMatch(/^blob:/);
+  });
+
   test("a plain file's URL is handed out as before while the vault is closed", async () => {
     const client = server().client;
     await putNote("n-plain", false);
