@@ -418,6 +418,32 @@ describe("giving a note that is not locked its own copy of an encrypted file", (
     expect(await db().pendingUploads.count()).toBe(0);
   });
 
+  test("named only by what was sealed with it, never by its row: without it, not asked about nor copied", async () => {
+    // The row's name and type are the server's word: the question and the copy take the sealed ones.
+    const row = (await db().attachments.get("fromA"))!;
+    await db().attachments.put({ ...row, name: "買い物リスト.png", mime: "image/png" });
+    await db().notes.put(note("d"));
+    await writeBody("d", [refFor("fromA")]);
+    expect(await unconfirmedFiles("d")).toEqual([{ attachmentId: "fromA", name: "a.webp" }]);
+    expect(await plainCopies(server.client, "b")).toEqual({ ...NONE, copied: 1 });
+    const [copy] = await refsOf("b");
+    expect(await db().pendingUploads.get(copy!)).toMatchObject({
+      mime: "image/webp",
+      name: "a.webp",
+    });
+
+    // Its sealed name and type gone: nothing to name it by.
+    await sealedFile("stripped", "a");
+    const { metaSealed: _gone, ...stripped } = (await db().attachments.get("stripped"))!;
+    await db().attachments.put({ ...stripped, name: "買い物リスト.png", mime: "image/png" });
+    await db().notes.put(note("e"));
+    await writeBody("e", [refFor("stripped")]);
+    expect(await unconfirmedFiles("e")).toEqual([]);
+    await consentToPlainCopies("e", ["stripped"]);
+    expect(await plainCopies(server.client, "e")).toEqual(NONE);
+    expect(await refsOf("e")).toEqual(["stripped"]);
+  });
+
   test("a file this device has no row for yet waits for it, without asking the server", async () => {
     await db().notes.put(note("d"));
     await writeBody("d", [refFor("notYet")]);

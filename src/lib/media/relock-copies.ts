@@ -361,17 +361,20 @@ async function planCopies(
         continue;
       }
       // An encrypted file's name and type are sealed with it, and a plain
-      // copy takes them over. It has to be of a type a plain note can hold:
-      // one only a locked note takes, such as a Word file, is not copied out.
+      // copy takes them over: only those, never the row's, which are only
+      // what the server says. One whose sealed ones do not open was not
+      // encrypted here, and is neither copied nor asked about. It has to be
+      // of a type a plain note can hold: one only a locked note takes, such
+      // as a Word file, is not copied out.
       const meta = plain ? await sealedMeta(row).catch(() => null) : null;
-      if (meta && !PLAIN_TYPES.includes(meta.mime)) continue;
+      if (plain && (!meta || !PLAIN_TYPES.includes(meta.mime))) continue;
       // Decrypted for this note only as someone here said: the reference may
       // be one the server wrote (see plain-consent). The note asks.
       if (plain && !(await plainCopyConsented(noteId, row.attachmentId, row.wrappedKey))) {
         outcome.unconfirmed += 1;
         continue;
       }
-      const known = row.mime ?? meta?.mime ?? null;
+      const known = meta ? meta.mime : (row.mime ?? null);
       // A file only the vault can describe has no known type until it is
       // read, so until then it is held only to the looser limit.
       const fits = (bytes: number, mime: string | null) =>
@@ -407,7 +410,7 @@ async function planCopies(
         leave("tooLarge");
         continue;
       }
-      const name = row.name ?? meta?.name ?? (mime.startsWith("image/") ? "image" : "file");
+      const name = meta ? meta.name : (row.name ?? (mime.startsWith("image/") ? "image" : "file"));
       const ref = await stageUpload({
         noteId,
         file: new File([loaded], name, { type: mime }),
@@ -495,9 +498,12 @@ export async function unconfirmedFiles(
     if (!("row" in file) || !file.row.locked) continue;
     const { row } = file;
     if (await plainCopyConsented(noteId, row.attachmentId, row.wrappedKey)) continue;
+    // Named only by what was sealed with it: the row's name is the server's
+    // word. One whose sealed name does not open is not asked about (and not
+    // copied either, see planCopies).
     const meta = await sealedMeta(row).catch(() => null);
-    if (meta && !PLAIN_TYPES.includes(meta.mime)) continue;
-    found.push({ attachmentId: row.attachmentId, name: meta?.name ?? row.name ?? "file" });
+    if (!meta || !PLAIN_TYPES.includes(meta.mime)) continue;
+    found.push({ attachmentId: row.attachmentId, name: meta.name });
   }
   return found;
 }
