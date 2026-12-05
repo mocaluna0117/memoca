@@ -16,6 +16,17 @@ export type NewsItem = {
 
 export const NEWS: readonly NewsItem[] = [
   {
+    id: "2026-12-05-desktop-0-4-24-secure-enclave",
+    date: "2026-12-05",
+    title: "デスクトップ版 0.4.24：Mac の Touch ID の秘密を Secure Enclave へ",
+    details: [
+      "金庫を Touch ID で開くための秘密を、キーチェーンではなく、Mac の Secure Enclave の鍵で守るようにしました。鍵は Mac の外に出ず、Touch ID で本人を確かめたときしか使えません。",
+      "そのため、これからはアプリを更新しても、キーチェーンの使用を聞かれません。",
+      "0.4.24 に更新して初めて Touch ID で開くときだけ、最後に一度キーチェーンの使用を聞かれます（秘密を移すため）。",
+      "設定で Touch ID を「使わない」にしてから使い直すと、秘密を新しく Secure Enclave だけに作り直せます。",
+    ],
+  },
+  {
     id: "2026-12-05-locked-note-empty-after-unlock",
     date: "2026-12-05",
     title: "金庫を開いた直後に、ロックしたメモが空に見えることがあったのを直しました",
