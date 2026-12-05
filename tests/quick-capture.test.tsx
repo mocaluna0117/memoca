@@ -284,6 +284,13 @@ async function render(query = "window=1") {
   await settle();
 }
 
+/** Opened with something shared in the address, and asked to add it. */
+async function renderShared(query: string) {
+  await render(query);
+  await act(async () => button("クイックメモに追加").click());
+  await settle();
+}
+
 async function type(value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   await act(async () => {
@@ -761,7 +768,7 @@ describe("the quick note's draft, coming back", () => {
 
   test("what is shared goes into a tab of its own, the draft left as it is", async () => {
     await setMeta(META.quickDraft, { text: "下書き", updatedAt: 0, userKey: ME });
-    await render("window=1&text=共有");
+    await renderShared("window=1&text=共有");
     expect(field().value).toBe("共有");
     await pause();
     expect(await tabTexts(ME)).toEqual(["下書き", "共有"]);
@@ -769,20 +776,32 @@ describe("the quick note's draft, coming back", () => {
 
   test("closed straight after a share, both are kept", async () => {
     await setMeta(META.quickDraft, { text: "下書き", updatedAt: 0, userKey: ME });
-    await render("window=1&text=共有");
+    await renderShared("window=1&text=共有");
     await key({ key: "Escape" }, document);
     expect(await tabTexts(ME)).toEqual(["下書き", "共有"]);
   });
 
   test("a draft holding what is shared is not given it again", async () => {
     await setMeta(META.quickDraft, { text: "共有", updatedAt: 0, userKey: ME });
-    await render("window=1&text=共有");
+    await renderShared("window=1&text=共有");
     expect(field().value).toBe("共有");
     expect((await loadTabs(ME)).ids).toHaveLength(1);
   });
 
+  test("what is shared is added only once asked: any site can send someone to the address", async () => {
+    await setMeta(META.quickDraft, { text: "下書き", updatedAt: 0, userKey: ME });
+    await render("window=1&text=怪しい案内");
+    expect(host.textContent).toContain("怪しい案内");
+    expect((await tabTexts(ME)).join("")).not.toContain("怪しい案内");
+    await act(async () => button("追加しない").click());
+    await settle();
+    expect(field().value).toBe("下書き");
+    expect(await tabTexts(ME)).toEqual(["下書き"]);
+    expect(window.location.search).toBe("?window=1");
+  });
+
   test("what was shared leaves the address, so loading it again does not add it twice", async () => {
-    await render("window=1&text=共有&title=題");
+    await renderShared("window=1&text=共有&title=題");
     expect(field().value).toBe("題\n共有");
     expect(window.location.search).toBe("?window=1");
   });
@@ -1496,7 +1515,7 @@ describe("the quick note's Todo tab", () => {
   test("with the most tabs there may be and it shown: what is shared goes into the last tab, not lost", async () => {
     const ids = Array.from({ length: MAX_TABS }, () => newTabId());
     await setMeta(`${META.quickTabs}:${ME}`, { userKey: ME, ids: [...ids, TODO_TAB_ID], active: TODO_TAB_ID });
-    await render("window=1&text=共有された文");
+    await renderShared("window=1&text=共有された文");
     expect(field().value).toBe("共有された文");
   });
 
@@ -1505,7 +1524,7 @@ describe("the quick note's Todo tab", () => {
     await press(todoButton());
     await act(async () => root.unmount());
     root = createRoot(host);
-    await render("window=1&text=共有された文");
+    await renderShared("window=1&text=共有された文");
     expect(field().value).toBe("共有された文");
     // The empty one made for this device out of sight: the shared text's shown.
     expect(tabs()).toEqual(["Todo", "共有された文"]);

@@ -110,6 +110,7 @@ import { bodyFragment, extractText } from "@/lib/sync/ydoc";
 import type { Folder } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useCarriedFiles } from "@/components/editor/carried-files";
+import { ShareQuestion } from "@/components/notes/share-question";
 
 /** What the status line says: how the last save went, or why a file was turned away. */
 type Status =
@@ -208,9 +209,12 @@ export function QuickCapture() {
   // Android's share sheet and the home-screen shortcut arrive with the text in
   // the query string, so the first render already has it. Read once, it
   // leaves the address: the page loaded again would add it a second time.
-  const [shared] = useState(() =>
+  const [offered] = useState(() =>
     joinShared({ title: params.get("title"), text: params.get("text"), url: params.get("url") }),
   );
+  // Added only once asked (ShareQuestion): any site can send someone here.
+  const [taken, setTaken] = useState<boolean | null>(() => (offered ? null : false));
+  const shared = taken ? offered : "";
   // A reminder of the Todo's touched: the Todo shown (once, as it opens).
   const [toTodo] = useState(() => params.get("todo") === "1");
   useEffect(() => {
@@ -221,6 +225,11 @@ export function QuickCapture() {
     // Once: what the address held is read on the first render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  if (taken === null) {
+    return (
+      <ShareQuestion text={offered} onAdd={() => setTaken(true)} onLeave={() => setTaken(false)} />
+    );
+  }
   // Another account signed in on this device starts afresh: no draft of the
   // last one's, nor anything typed while it was shown, is carried over. What
   // was shared is, being the one at the device's.
