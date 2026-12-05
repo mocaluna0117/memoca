@@ -10,6 +10,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+test("an account is deleted only by the app (users.deleteAccount), never by Better Auth's /delete-user", () => {
+  // That one took the sign-in alone, leaving the notes, files and the app's row behind for good.
+  expect(createAuth({} as never).options.user?.deleteUser?.enabled).not.toBe(true);
+});
+
 describe("signing the desktop shell in", () => {
   test("is off unless the deployment turns it on", () => {
     vi.stubEnv("ALLOW_DESKTOP_SIGN_IN", "");

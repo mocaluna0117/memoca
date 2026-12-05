@@ -8,7 +8,8 @@ import { nearLimit } from "./lib/budget";
 import { DEFAULTS } from "./lib/constants";
 import { openSeq } from "./lib/seq";
 import { styleValidator } from "./lib/style";
-import { getConfig, getUser, hasAdminAccess, isAdminEmail, requireUser } from "./lib/user";
+import { isAdmin } from "./lib/admin";
+import { getConfig, getUser, isAdminEmail, requireUser } from "./lib/user";
 
 async function getOrCreateConfig(ctx: MutationCtx): Promise<Doc<"appConfig">> {
   const existing = await ctx.db
@@ -65,7 +66,9 @@ export const ensure = mutation({
     const config = await getOrCreateConfig(ctx);
     const now = Date.now();
     const email = authUser.email;
-    const admin = isAdminEmail(email);
+    // Only an address its sign-in verified: one merely typed in a password
+    // sign-up (a test deployment) passes no closed sign-up as the operator.
+    const admin = isAdminEmail(email) && authUser.emailVerified === true;
 
     let invite: Doc<"inviteCodes"> | null = null;
     const atCapacity = !config.signupOpen || config.userCount >= config.maxUsers;
@@ -149,8 +152,8 @@ export const me = query({
       email: user.email,
       name: user.name ?? null,
       image: user.image ?? null,
-      /** Effective, not stored: ADMIN_EMAILS is honoured on every request. */
-      role: hasAdminAccess(user) ? ("admin" as const) : user.role,
+      /** Effective, not stored (lib/admin): ADMIN_EMAILS and a verified address, on every request. */
+      role: (await isAdmin(ctx, user)) ? ("admin" as const) : ("user" as const),
       quotaBytes: user.quotaBytes,
       usedBytes: user.usedBytes,
       reservedBytes: user.reservedBytes,

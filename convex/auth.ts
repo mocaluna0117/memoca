@@ -46,9 +46,13 @@ export const createAuth = (ctx: GenericCtx<DataModel>) =>
       accountLinking: { enabled: true, trustedProviders: ["google"] },
     },
     user: {
-      // Lets someone remove their account from the settings screen. App data is
-      // purged separately by users.deleteAccount before this runs.
-      deleteUser: { enabled: true },
+      // Off: an account goes only through users.deleteAccount, which takes the
+      // sign-in rows itself (lib/account.ts) and purges the notes and files.
+      // Better Auth's own /delete-user, on, took the sign-in alone: the notes,
+      // files and the app's row stayed for good, the count of accounts never
+      // went down, and signing in again and deleting that way, over and over,
+      // filled the sign-up limit for everyone.
+      deleteUser: { enabled: false },
     },
     plugins: [convex({ authConfig }), ...(allowDesktopSignIn() ? [desktopSignIn()] : [])],
   });

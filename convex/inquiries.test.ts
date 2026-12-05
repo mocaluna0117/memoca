@@ -1,7 +1,8 @@
 import { convexTest } from "convex-test";
 import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
+import { register as registerAuth } from "@convex-dev/better-auth/test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api, internal } from "./_generated/api";
+import { api, components, internal } from "./_generated/api";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -12,16 +13,31 @@ process.env.CONVEX_SITE_URL = "https://convex.test";
 function setup() {
   const t = convexTest(schema, modules);
   registerRateLimiter(t);
+  registerAuth(t);
+  // The operator (lib/admin): admin_a's address, verified at its sign-in below.
+  process.env.ADMIN_EMAILS = "admin_a@example.com";
   return t;
 }
 
 type T = ReturnType<typeof setup>;
 
-async function person(t: T, authId: string, role: "user" | "admin" = "user") {
+async function person(t: T, name: string, role: "user" | "admin" = "user") {
+  const email = `${name}@example.com`;
+  // An admin's sign-in row too, its address verified: what lib/admin asks of one.
+  const authId =
+    role === "admin"
+      ? await t.run(async (ctx) => {
+          const now = Date.now();
+          const auth = (await ctx.runMutation(components.betterAuth.adapter.create, {
+            input: { model: "user", data: { name, email, emailVerified: true, createdAt: now, updatedAt: now } },
+          })) as { _id: string };
+          return auth._id;
+        })
+      : name;
   const userId = await t.run(async (ctx) =>
     ctx.db.insert("users", {
       authId,
-      email: `${authId}@example.com`,
+      email,
       role,
       quotaBytes: 10_000_000,
       usedBytes: 0,

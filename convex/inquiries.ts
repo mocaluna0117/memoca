@@ -4,7 +4,8 @@ import { components, internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { MAX_EMAIL_LENGTH, MAX_INQUIRY_LENGTH, inquiryFromValidator } from "./lib/inquiry";
-import { getUser, hasAdminAccess, requireAdmin } from "./lib/user";
+import { isAdmin, requireAdmin } from "./lib/admin";
+import { getUser } from "./lib/user";
 
 /** An address, as far as can be told without writing to it. */
 const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -89,7 +90,10 @@ export const tellAdmins = internalMutation({
     const inquiry = await ctx.db.get(inquiryId);
     if (!inquiry) return null;
     // As few accounts as the service takes (appConfig.maxUsers): read whole.
-    const admins: Doc<"users">[] = (await ctx.db.query("users").take(1000)).filter(hasAdminAccess);
+    const admins: Doc<"users">[] = [];
+    for (const user of await ctx.db.query("users").take(1000)) {
+      if (await isAdmin(ctx, user)) admins.push(user);
+    }
     const devices: Doc<"pushSubscriptions">[] = [];
     for (const admin of admins) {
       devices.push(
@@ -152,7 +156,7 @@ export const unreadCount = query({
   returns: v.number(),
   handler: async (ctx) => {
     const user = await getUser(ctx);
-    if (!user || !hasAdminAccess(user)) return 0;
+    if (!user || !(await isAdmin(ctx, user))) return 0;
     const unread = await ctx.db
       .query("inquiries")
       .withIndex("by_readAt", (q) => q.eq("readAt", null))

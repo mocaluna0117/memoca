@@ -3,7 +3,8 @@ import { internal } from "./_generated/api";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { isRemoved, removeAccount } from "./lib/account";
 import { DEFAULTS } from "./lib/constants";
-import { hasAdminAccess, requireAdmin } from "./lib/user";
+import { requireAdmin } from "./lib/admin";
+import { isAdminEmail } from "./lib/user";
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -46,8 +47,8 @@ export const overview = query({
         createdAt: u.createdAt,
         /** Taken out (removeAccount), its rows still being purged. */
         removed: isRemoved(u),
-        /** An admin, by role or ADMIN_EMAILS: not one to take out from here. */
-        admin: hasAdminAccess(u),
+        /** Named in ADMIN_EMAILS: not one to take out from here. */
+        admin: isAdminEmail(u.email),
       })),
       invites: invites.map((i) => ({
         code: i.code,
@@ -201,7 +202,7 @@ export const removeUser = mutation({
     const target = await ctx.db.get("users", userId);
     if (!target || isRemoved(target)) return { status: "gone" as const };
     if (target._id === admin._id) return { status: "self" as const };
-    if (hasAdminAccess(target)) return { status: "admin" as const };
+    if (isAdminEmail(target.email)) return { status: "admin" as const };
     await removeAccount(ctx, target);
     return { status: "scheduled" as const };
   },
