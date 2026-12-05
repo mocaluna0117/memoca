@@ -1,0 +1,75 @@
+import { HOUR, type RateLimitConfig, RateLimiter } from "@convex-dev/rate-limiter";
+import { ConvexError } from "convex/values";
+import { components } from "../_generated/api";
+import type { Id } from "../_generated/dataModel";
+import type { MutationCtx } from "../_generated/server";
+
+const MiB = 1024 * 1024;
+
+/**
+ * How much one account may write in a while: far above what using Memoca
+ * takes, so that only a runaway client or a script meets it, and what one
+ * account can make the deployment store and write stays bounded. Each is a
+ * token bucket: `capacity` at once, then `rate` an hour.
+ */
+export const LIMITS = {
+  /**
+   * Bytes of a note's contents sent: edits (sync.push), and a note put in
+   * whole (notes.compact, vault.lockNote and unlockNote, inline up to
+   * 900 KB). A day of typing is well under a megabyte.
+   */
+  noteBytes: { kind: "token bucket", rate: 128 * MiB, period: HOUR, capacity: 32 * MiB },
+  /**
+   * Files put in storage, one upload URL each (attachments.reserve,
+   * notes.snapshotUploadUrl): a folder of a few hundred images locked, or
+   * converted, at once.
+   */
+  uploads: { kind: "token bucket", rate: 2000, period: HOUR, capacity: 500 },
+  /** The Todo's reminders, sent whole as they change (reminders.replace). */
+  reminders: { kind: "token bucket", rate: 240, period: HOUR, capacity: 60 },
+} satisfies Record<string, RateLimitConfig & { capacity: number }>;
+
+export type LimitName = keyof typeof LIMITS;
+
+const limiter = new RateLimiter(components.rateLimiter, LIMITS);
+
+/** What each op of a push is counted as at least, as well as its bytes. */
+export const PER_OP_BYTES = 1024;
+
+/**
+ * Takes `count` of the account's `name` limit, or throws RATE_LIMITED with
+ * how long to wait (`retryAfter`, in milliseconds), the mutation then
+ * writing nothing. A count past the bucket's capacity is taken as the whole
+ * of it: it could never be had otherwise.
+ */
+export async function spend(
+  ctx: MutationCtx,
+  name: LimitName,
+  userId: Id<"users">,
+  count = 1,
+): Promise<void> {
+  const taken = Math.min(Math.max(1, Math.ceil(count)), LIMITS[name].capacity);
+  const { ok, retryAfter } = await limiter.limit(ctx, name, { key: userId, count: taken });
+  if (!ok) {
+    throw new ConvexError({
+      code: "RATE_LIMITED",
+      message: "短い時間に多くの変更が送られました。しばらくしてから、もう一度お試しください。",
+      retryAfter: Math.ceil(retryAfter ?? 60_000),
+    });
+  }
+}
+
+/**
+ * The bytes a value sent to a function weighs, about: its bytes and
+ * strings, and a little for anything else.
+ */
+export function bytesIn(value: unknown, depth = 0): number {
+  if (value instanceof ArrayBuffer) return value.byteLength;
+  if (typeof value === "string") return value.length;
+  if (value === null || typeof value !== "object" || depth > 8) return 8;
+  let total = 0;
+  for (const item of Array.isArray(value) ? value : Object.values(value)) {
+    total += bytesIn(item, depth + 1);
+  }
+  return total;
+}

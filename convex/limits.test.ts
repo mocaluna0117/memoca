@@ -1,4 +1,5 @@
 import { convexTest } from "convex-test";
+import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
 import { describe, expect, test } from "vitest";
 import { api } from "./_generated/api";
 import { MAX_SORT_KEY, MAX_TEXT, withinLimits } from "./lib/limits";
@@ -11,6 +12,7 @@ const AUTH = "authuser_limits";
 
 async function signedIn() {
   const t = convexTest(schema, modules);
+  registerRateLimiter(t);
   await t.run(async (ctx) =>
     ctx.db.insert("users", {
       authId: AUTH,

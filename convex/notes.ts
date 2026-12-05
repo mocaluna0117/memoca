@@ -13,6 +13,7 @@ import { uploadedSize } from "./lib/files";
 import { withinLimits } from "./lib/limits";
 import { exceedsQuota } from "./lib/quota";
 import { openSeq } from "./lib/seq";
+import { spend } from "./lib/rateLimits";
 import { requireUser } from "./lib/user";
 
 const PRUNE_BATCH = 500;
@@ -133,7 +134,8 @@ export const getBodies = query({
 export const snapshotUploadUrl = mutation({
   args: {},
   handler: async (ctx) => {
-    await requireUser(ctx);
+    const user = await requireUser(ctx);
+    await spend(ctx, "uploads", user._id);
     return await ctx.storage.generateUploadUrl();
   },
 });
@@ -164,6 +166,7 @@ export const compact = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    await spend(ctx, "noteBytes", user._id, args.payload?.byteLength ?? 0);
     if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
     const note = await findNote(ctx, user._id, args.noteId);
     if (!note || note.purged) {

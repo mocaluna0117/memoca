@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation, mutation, query } from "./_generated/server";
+import { spend } from "./lib/rateLimits";
 import { getUser, requireUser } from "./lib/user";
 
 /** The most reminders an account keeps to come: a Todo of a hundred items, each with every time. */
@@ -23,6 +24,7 @@ export const replace = mutation({
   args: { reminders: v.array(reminderV) },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    await spend(ctx, "reminders", user._id);
     if (args.reminders.length > MAX_REMINDERS) {
       return { status: "rejected" as const, reason: "tooMany" as const };
     }

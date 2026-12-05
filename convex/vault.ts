@@ -14,6 +14,7 @@ import { withinLimits } from "./lib/limits";
 import { sealedV, stampV } from "./lib/ops";
 import { exceedsQuota } from "./lib/quota";
 import { type SeqWriter, openSeq } from "./lib/seq";
+import { spend } from "./lib/rateLimits";
 import { getUser, requireUser } from "./lib/user";
 import { dropVersions } from "./versions";
 
@@ -475,6 +476,7 @@ export const lockNote = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    await spend(ctx, "noteBytes", user._id, args.snapshot.payload?.byteLength ?? 0);
     if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
     const note = await ctx.db
       .query("notes")
@@ -577,6 +579,7 @@ export const unlockNote = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    await spend(ctx, "noteBytes", user._id, args.snapshot.payload?.byteLength ?? 0);
     if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
     const note = await ctx.db
       .query("notes")

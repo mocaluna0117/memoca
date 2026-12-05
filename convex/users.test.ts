@@ -1,4 +1,5 @@
 import { convexTest } from "convex-test";
+import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
 import { register as registerAuth } from "@convex-dev/better-auth/test";
 import { describe, expect, test, vi } from "vitest";
 import { api, components } from "./_generated/api";
@@ -10,7 +11,9 @@ const modules = import.meta.glob("./**/*.ts");
 process.env.CONVEX_SITE_URL = "https://convex.test";
 
 function setup() {
-  return convexTest(schema, modules);
+  const t = convexTest(schema, modules);
+  registerRateLimiter(t);
+  return t;
 }
 
 async function signedIn(t: ReturnType<typeof setup>, authId = "authuser_a") {

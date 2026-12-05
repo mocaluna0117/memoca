@@ -26,6 +26,7 @@ import {
   withDetachedDoc,
   withDocFromStorage,
 } from "./docs";
+import { rateLimitedFor } from "./rate-limited";
 import { SIGN_IN_LOST } from "./sign-in-lost";
 import { sameStatus } from "./status-store";
 import { extractText, firstLine } from "./ydoc";
@@ -122,6 +123,16 @@ function signedOutError(error: unknown): boolean {
 /** Thrown through a round of pushes: the device is no one to the server, and the round stops. */
 class SignedOut extends Error {}
 
+/**
+ * Thrown through a round of pushes: the account has sent too much in a
+ * short while (convex/lib/rateLimits), and the round stops for `waitMs`.
+ */
+class RateLimited extends Error {
+  constructor(readonly waitMs: number) {
+    super("RATE_LIMITED");
+  }
+}
+
 /** Tries an op the server throws on gets before it is set aside. */
 const STUCK_AFTER = 3;
 /** How long after a compaction failed or was refused before the note is tried again. */
@@ -202,6 +213,8 @@ export class SyncEngine {
   private signInWaitMs = 0;
   /** Until when pushes wait, so refused. */
   private signInPausedUntil = 0;
+  /** Until when pushes wait, the account having sent too much in a short while. */
+  private limitedUntil = 0;
   /** The pull has come as no one's (null) since this engine heard from the server: said after a moment. */
   private pullSignedOut = false;
   private pullSignedOutTimer: ReturnType<typeof setTimeout> | undefined;
@@ -891,12 +904,15 @@ export class SyncEngine {
     // Refused for want of sign-in a moment ago: the round after the wait,
     // not one per edit typed meanwhile (whose kick took the round planned
     // for then: planned again).
-    if (!final && Date.now() < this.signInPausedUntil) {
+    // So too after the server said the account had sent too much for now.
+    const pausedUntil = Math.max(this.signInPausedUntil, this.limitedUntil);
+    if (!final && Date.now() < pausedUntil) {
       if (this.timer) clearTimeout(this.timer);
-      this.timer = setTimeout(() => void this.drain(), this.signInPausedUntil - Date.now());
+      this.timer = setTimeout(() => void this.drain(), pausedUntil - Date.now());
       return;
     }
     let signedOutNow = false;
+    let limitedNow = false;
     this.draining = true;
     try {
       const database = db();
@@ -1021,6 +1037,11 @@ export class SyncEngine {
         this.signInPausedUntil = Date.now() + this.signInWaitMs;
         this.set({ state: "idle", signInWait: true, pending: await this.pendingCount() });
         this.askSignInAgain();
+      } else if (error instanceof RateLimited) {
+        // Nothing wrong with the edits: they wait as they are, and go after the wait.
+        limitedNow = true;
+        this.limitedUntil = Date.now() + error.waitMs;
+        this.set({ state: "idle", pending: await this.pendingCount() });
       } else {
         this.set({ state: navigator.onLine === false ? "offline" : "error" });
       }
@@ -1037,11 +1058,13 @@ export class SyncEngine {
         if (this.timer) clearTimeout(this.timer);
         const next = signedOutNow
           ? this.signInWaitMs
-          : again
-            ? 0
-            : againPaced
-              ? Math.max(0, this.sentAt + PUSH_EVERY_MS - Date.now())
-              : this.interval;
+          : limitedNow
+            ? Math.max(0, this.limitedUntil - Date.now())
+            : again
+              ? 0
+              : againPaced
+                ? Math.max(0, this.sentAt + PUSH_EVERY_MS - Date.now())
+                : this.interval;
         this.timer = setTimeout(() => void this.drain(), next);
       }
     }
@@ -1180,12 +1203,17 @@ export class SyncEngine {
       // No one, to the server: nothing wrong with the edits, which wait as
       // they are (not counted against, nor set aside) for the sign-in.
       if (signedOutError(error)) throw new SignedOut();
+      // Too much sent for now: nor are they for that, and all of them wait.
+      const limited = rateLimitedFor(error);
+      if (limited !== null) throw new RateLimited(limited);
       const first = entries[0]!;
       if (ops.length > 1) {
         try {
           return { response: await send([ops[0]!]), sent: [first] };
         } catch (alone) {
           if (signedOutError(alone)) throw new SignedOut();
+          const limitedAlone = rateLimitedFor(alone);
+          if (limitedAlone !== null) throw new RateLimited(limitedAlone);
           await this.failedToSend(first, alone);
         }
       } else {

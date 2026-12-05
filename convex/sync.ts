@@ -13,6 +13,7 @@ import { uploadedSize } from "./lib/files";
 import { systemOf } from "./lib/folders";
 import { ZERO_STAMP, type Stamp, isFromTheFuture, isNewer } from "./lib/hlc";
 import { MAX_TEXT, withinLimits } from "./lib/limits";
+import { PER_OP_BYTES, bytesIn, spend } from "./lib/rateLimits";
 import { type Op, type OpResult, opV } from "./lib/ops";
 import { type SeqWriter, openSeq } from "./lib/seq";
 import { getUser, requireUser } from "./lib/user";
@@ -285,6 +286,14 @@ export const push = mutation({
     if (deviceId.length > MAX_TEXT) {
       throw new ConvexError({ code: "BAD_DEVICE", message: "端末の ID が長すぎます。" });
     }
+    // Before anything is written: refused, the push writes nothing, and the
+    // device sends it again once it may (lib/sync/engine).
+    await spend(
+      ctx,
+      "noteBytes",
+      user._id,
+      ops.reduce((sum, op) => sum + PER_OP_BYTES + bytesIn(op), 0),
+    );
     const seq = await openSeq(ctx, user._id);
     const now = Date.now();
     const session: Session = { user, usedDelta: 0, reservedDelta: 0 };

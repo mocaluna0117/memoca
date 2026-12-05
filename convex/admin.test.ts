@@ -1,4 +1,5 @@
 import { convexTest } from "convex-test";
+import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
 import { register as registerAuth } from "@convex-dev/better-auth/test";
 import { describe, expect, test, vi } from "vitest";
 import { api, components } from "./_generated/api";
@@ -14,6 +15,7 @@ test("a new default quota reaches everyone still on the old one, and no one give
   vi.useFakeTimers();
   try {
     const t = convexTest(schema, modules);
+    registerRateLimiter(t);
     const person = (authId: string, role: "user" | "admin", quotaBytes: number) =>
       t.run(async (ctx) =>
         ctx.db.insert("users", {
@@ -114,6 +116,7 @@ describe("from the admin screen", () => {
 
   async function setupAdmin() {
     const t = convexTest(schema, modules);
+    registerRateLimiter(t);
     registerAuth(t);
     await t.run(async (ctx) =>
       ctx.db.insert("appConfig", {

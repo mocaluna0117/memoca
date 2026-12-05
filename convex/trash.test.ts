@@ -1,4 +1,5 @@
 import { convexTest } from "convex-test";
+import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
 import { describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
@@ -12,7 +13,9 @@ const DAY = 24 * 60 * 60 * 1000;
 process.env.CONVEX_SITE_URL = "https://convex.test";
 
 function setup() {
-  return convexTest(schema, modules);
+  const t = convexTest(schema, modules);
+  registerRateLimiter(t);
+  return t;
 }
 
 async function signedIn(t: ReturnType<typeof setup>) {

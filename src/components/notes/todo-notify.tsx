@@ -28,6 +28,7 @@ import { SHELL_HIDDEN, type ShellReminderState } from "@/lib/quick/shell";
 import { DUE_MAP, TODO_DUE } from "@/lib/quick/todo-due";
 import { useSyncStatusStore } from "@/components/providers/sync-provider";
 import type { SyncStatus } from "@/lib/sync/engine";
+import { rateLimitedFor } from "@/lib/sync/rate-limited";
 import { ORIGIN, bodyFragment } from "@/lib/sync/ydoc";
 
 /** How long after the Todo changes its reminders are worked out and sent: once for a run of typing. */
@@ -133,8 +134,14 @@ export function useSendReminders(doc: Y.Doc | null, todoId: string | null) {
       try {
         const result = await convex.mutation(api.reminders.replace, { reminders });
         if (result.status === "ok") writeSent(todoId, sent);
-      } catch {
+      } catch (error) {
         // Offline, or the server not reached: sent as the network comes back, or next change.
+        // Too many sent in a short while: sent again after the wait the server named.
+        const limited = rateLimitedFor(error);
+        if (limited !== null) {
+          clearTimeout(timer);
+          timer = setTimeout(() => void send(), limited);
+        }
       } finally {
         sending = false;
         if (again) {

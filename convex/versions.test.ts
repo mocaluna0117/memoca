@@ -1,4 +1,5 @@
 import { convexTest } from "convex-test";
+import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
 import { describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { VERSION_GAP_MS, VERSION_KEEP_MS, versionsToDrop } from "./lib/versions";
@@ -12,7 +13,9 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 function setup() {
-  return convexTest(schema, modules);
+  const t = convexTest(schema, modules);
+  registerRateLimiter(t);
+  return t;
 }
 type T = ReturnType<typeof setup>;
 

@@ -1,4 +1,5 @@
 import { convexTest } from "convex-test";
+import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
 import { describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -26,7 +27,9 @@ process.env.CONVEX_SITE_URL = "https://convex.test";
 const DAY = 24 * 60 * 60 * 1000;
 
 function setup() {
-  return convexTest(schema, modules);
+  const t = convexTest(schema, modules);
+  registerRateLimiter(t);
+  return t;
 }
 type T = ReturnType<typeof setup>;
 type Caller = ReturnType<T["withIdentity"]>;

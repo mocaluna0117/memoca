@@ -15,6 +15,7 @@ import { allNotesReported, isInUse, settleUse, unusedSince } from "./lib/refs";
 import { openSeq } from "./lib/seq";
 import { fileTombstone } from "./lib/files";
 import { withinLimits } from "./lib/limits";
+import { spend } from "./lib/rateLimits";
 import { getConfig, requireUser } from "./lib/user";
 
 /**
@@ -132,6 +133,9 @@ export const reserve = mutation({
       await ctx.db.patch(user._id, { reservedBytes: user.reservedBytes + args.bytes });
     }
     await seq.commit();
+    // Only for an upload URL given: refused, the reservation above is not
+    // kept either, and the file waits on the device for the next round.
+    await spend(ctx, "uploads", user._id);
 
     return {
       status: "ok" as const,
