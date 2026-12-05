@@ -135,11 +135,9 @@ function useFolderNoteCounts(purpose: VaultPurpose): { count: number | null; kee
             keep: 0,
           };
         }
+        // Every note it unlocks: none in the trash (planFolderUnlock leaves them).
         const plan = planFolderUnlock(folderId, folders, notes);
-        return {
-          count: plan.unlock.filter((id) => visible.has(id)).length,
-          keep: plan.keep.filter((id) => visible.has(id)).length,
-        };
+        return { count: plan.unlock.length, keep: plan.keep.length };
       },
       [folderId, locking],
       { count: null, keep: 0 },

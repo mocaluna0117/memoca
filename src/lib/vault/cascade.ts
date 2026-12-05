@@ -6,6 +6,7 @@ import { VaultLockedError, vault } from "@/lib/crypto/vault";
 import { db, getMeta, setMeta } from "@/lib/db";
 import { META, deviceId } from "@/lib/db/meta";
 import { stamp } from "@/lib/sync/clock";
+import type { Stamp } from "@/lib/types";
 import { flushAll } from "@/lib/sync/docs";
 import type { SyncEngine } from "@/lib/sync/engine";
 import { lockNote, unlockNote, uploadsUnderWay } from "./actions";
@@ -35,7 +36,16 @@ export type LockReport = { copiesLeft: number };
 type Progress = (done: number, total: number) => void;
 
 /** A folder unlock not yet finished, resumed on this device only. */
-type UnlockJob = { folderId: string; noteIds: string[] };
+/**
+ * A folder's unlock left part way: the notes still to do, and the stamp the
+ * folder's lock was taken off with. Locked again since (or said to be, and
+ * then unlocked again, by anyone), the stamp differs and the job is let go:
+ * resumed after a lock, it took off the lock the person had put back.
+ */
+type UnlockJob = { folderId: string; noteIds: string[]; lockTs?: Stamp };
+
+const sameStamp = (a: Stamp | undefined, b: Stamp | undefined) =>
+  a !== undefined && b !== undefined && a.t === b.t && a.d === b.d;
 
 /**
  * The folder unlocks this device left part way, one for each folder. Kept
@@ -140,6 +150,8 @@ export async function changeNote(
     }
     if (outcome.status === "ok") {
       if (report) report.copiesLeft += outcome.copiesLeft ?? 0;
+      // Locked now: no folder's unlock left part way takes it off again.
+      if (direction === "lock") await dropFromJobs([noteId]);
       return null;
     }
     reason = outcome.reason;
@@ -205,6 +217,8 @@ export async function lockFolder(
       const flag = await client.mutation(api.vault.setFolderLock, { folderId, locked: true, ts });
       if (flag.status !== "ok") return { total: 0, done: 0, pending: [], failed: flag.reason };
       await database.folders.update(folderId, { locked: true, ts: { ...folder.ts, lock: ts } });
+      // An unlock of it left part way is undone by this lock, not to be finished.
+      await saveJob(folderId, []);
 
       const noteIds = planFolderLock(folderId, await database.folders.toArray(), await database.notes.toArray());
       onProgress?.(0, noteIds.length);
@@ -244,11 +258,11 @@ export async function unlockFolder(
       const flag = await client.mutation(api.vault.setFolderLock, { folderId, locked: false, ts });
       if (flag.status !== "ok") return { total: 0, done: 0, pending: [], failed: flag.reason };
       await database.folders.update(folderId, { locked: false, ts: { ...folder.ts, lock: ts } });
-      await saveJob(folderId, plan.unlock);
+      await saveJob(folderId, plan.unlock, ts);
 
       onProgress?.(0, plan.unlock.length);
       const run = await runNotes(client, engine, plan.unlock, "unlock", onProgress);
-      await saveJob(folderId, run.pending.map((p) => p.noteId));
+      await saveJob(folderId, run.pending.map((p) => p.noteId), ts);
       return { total: plan.unlock.length, kept: plan.keep.length, ...run };
     } finally {
       release();
@@ -258,11 +272,26 @@ export async function unlockFolder(
 }
 
 /** What is left of a folder's unlock, beside the other folders'; none, the folder's taken out. */
-async function saveJob(folderId: string, remaining: string[]) {
+async function saveJob(folderId: string, remaining: string[], lockTs?: Stamp) {
   const others = (await readJobs()).filter((job) => job.folderId !== folderId);
-  const jobs = remaining.length > 0 ? [...others, { folderId, noteIds: remaining }] : others;
+  await writeJobs(remaining.length > 0 ? [...others, { folderId, noteIds: remaining, lockTs }] : others);
+}
+
+async function writeJobs(jobs: UnlockJob[]) {
   if (jobs.length === 0) await db().meta.delete(META.unlockJob);
-  else await setMeta(META.unlockJob, jobs satisfies UnlockJob[]);
+  else await setMeta(META.unlockJob, jobs);
+}
+
+/** Takes notes out of every folder's unlock left part way: locked again, by hand. */
+async function dropFromJobs(noteIds: string[]) {
+  const jobs = await readJobs();
+  if (jobs.length === 0) return;
+  const gone = new Set(noteIds);
+  await writeJobs(
+    jobs
+      .map((job) => ({ ...job, noteIds: job.noteIds.filter((id) => !gone.has(id)) }))
+      .filter((job) => job.noteIds.length > 0),
+  );
 }
 
 /** Finishes the folder unlocks this device left part way: all of them, as one result. */
@@ -282,7 +311,10 @@ export async function resumeUnlockJob(
       let tried = false;
       for (const job of jobs) {
         // Locked again meanwhile, here or elsewhere: nothing left to undo.
-        if (coverage.has(job.folderId)) {
+        // Nor if its lock has changed since in any way (or the job is from
+        // before the stamp was kept): finishing it took off a lock put back.
+        const folder = folders.find((f) => f.folderId === job.folderId);
+        if (coverage.has(job.folderId) || !folder || !sameStamp(folder.ts.lock, job.lockTs)) {
           await saveJob(job.folderId, []);
           continue;
         }
@@ -292,7 +324,7 @@ export async function resumeUnlockJob(
           .map((note) => note!.noteId);
         tried = true;
         const run = await runNotes(client, engine, still, "unlock");
-        await saveJob(job.folderId, run.pending.map((p) => p.noteId));
+        await saveJob(job.folderId, run.pending.map((p) => p.noteId), job.lockTs);
         total.total += still.length;
         total.done += run.done;
         total.pending.push(...run.pending);

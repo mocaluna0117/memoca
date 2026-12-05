@@ -72,7 +72,9 @@ export function planFolderLock(folderId: string, folders: Folder[], notes: Note[
  *
  * Only the notes this lock alone protects come unlocked. A note someone
  * locked by hand stays locked, and so does one still covered by another lock:
- * a locked subfolder, or a locked folder above this one.
+ * a locked subfolder, or a locked folder above this one. Those in the trash
+ * are left as they are, locked: not shown when the person is asked, they
+ * were unlocked all the same, the server able to put any locked note there.
  */
 export function planFolderUnlock(
   folderId: string,
@@ -87,7 +89,13 @@ export function planFolderUnlock(
   const unlock: string[] = [];
   const keep: string[] = [];
   for (const note of notes) {
-    if (note.purged || !note.locked || note.folderId === null || !inside.has(note.folderId)) {
+    if (
+      note.purged ||
+      note.deletedAt !== null ||
+      !note.locked ||
+      note.folderId === null ||
+      !inside.has(note.folderId)
+    ) {
       continue;
     }
     const stillCovered = coveringFolderOf(note, after) !== null;

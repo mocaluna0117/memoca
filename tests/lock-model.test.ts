@@ -126,4 +126,13 @@ describe("planning to take a folder lock off", () => {
     const notes = [note("n", "inner", { locked: true, lockOrigin: "folder" })];
     expect(planFolderUnlock("inner", nested, notes)).toEqual({ unlock: [], keep: ["n"] });
   });
+
+  test("a note in the trash is left locked, as it is not among those the person is asked about", () => {
+    const folders = [folder("work", null, { locked: true })];
+    const notes = [
+      note("shown", "work", { locked: true, lockOrigin: "folder" }),
+      note("binned", "work", { locked: true, lockOrigin: "folder", deletedAt: 1000 }),
+    ];
+    expect(planFolderUnlock("work", folders, notes)).toEqual({ unlock: ["shown"], keep: [] });
+  });
 });

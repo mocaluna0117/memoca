@@ -4,7 +4,7 @@ import { prepareVault, vault } from "@/lib/crypto/vault";
 import { db, getMeta, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { createFolder, createNote } from "@/lib/sync/mutations";
-import { lockFolder, lockUncovered, resumeUnlockJob, unlockFolder } from "@/lib/vault/cascade";
+import { changeNote, lockFolder, lockUncovered, resumeUnlockJob, unlockFolder } from "@/lib/vault/cascade";
 import { fakeConvex } from "./helpers/fake-convex";
 import { FAST_ARGON, seedInbox } from "./helpers/seed";
 
@@ -196,13 +196,51 @@ describe("taking a folder's lock off", () => {
     server.handlers["vault:unlockNote"] = () => ({ status: "rejected", reason: "serverBusy" });
     const partial = await unlockFolder(server.client, null, work);
     expect(partial.pending).toHaveLength(1);
-    expect(await getMeta(META.unlockJob, [])).toEqual([{ folderId: work, noteIds: [note] }]);
+    const lockTs = (await db().folders.get(work))!.ts.lock;
+    expect(await getMeta(META.unlockJob, [])).toEqual([{ folderId: work, noteIds: [note], lockTs }]);
 
     server.handlers["vault:unlockNote"] = () => ({ status: "ok" });
     const resumed = await resumeUnlockJob(server.client, null);
     expect(resumed).toMatchObject({ done: 1, pending: [] });
     expect((await db().notes.get(note))?.locked).toBe(false);
     expect(await getMeta(META.unlockJob, null)).toBeNull();
+  });
+
+  test("locked again after it, the rest is not unlocked, whatever the folder's lock is said to be after", async () => {
+    const server = acceptingServer();
+    const work = await createFolder({ parentId: null, name: "仕事" });
+    const note = await createNote({ folderId: work, title: "契約書" });
+    await lockFolder(server.client, null, work);
+    server.handlers["vault:unlockNote"] = () => ({ status: "rejected", reason: "serverBusy" });
+    await unlockFolder(server.client, null, work);
+    await lockFolder(server.client, null, work);
+    expect(await getMeta(META.unlockJob, null)).toBeNull();
+
+    // Even a job left over, the folder said to be unlocked again under another stamp.
+    await setMeta(META.unlockJob, [{ folderId: work, noteIds: [note], lockTs: { t: 1, d: "here" } }]);
+    const folder = (await db().folders.get(work))!;
+    await db().folders.put({ ...folder, locked: false, ts: { ...folder.ts, lock: { t: Date.now() + 1, d: "elsewhere" } } });
+    server.handlers["vault:unlockNote"] = () => ({ status: "ok" });
+    const before = server.callsTo("vault:unlockNote").length;
+    await resumeUnlockJob(server.client, null);
+    // Before: the repair pass took the lock off the note the person had locked again.
+    expect(server.callsTo("vault:unlockNote")).toHaveLength(before);
+    expect((await db().notes.get(note))?.locked).toBe(true);
+    expect(await getMeta(META.unlockJob, null)).toBeNull();
+  });
+
+  test("a note of it locked again by hand is not unlocked by the rest", async () => {
+    const server = acceptingServer();
+    const work = await createFolder({ parentId: null, name: "仕事" });
+    const a = await createNote({ folderId: work, title: "A" });
+    const b = await createNote({ folderId: work, title: "B" });
+    await lockFolder(server.client, null, work);
+    server.handlers["vault:unlockNote"] = () => ({ status: "rejected", reason: "serverBusy" });
+    await unlockFolder(server.client, null, work);
+    server.handlers["vault:unlockNote"] = () => ({ status: "ok" });
+    expect(await changeNote(server.client, null, a, "lock", "note")).toBeNull();
+    const jobs = await getMeta<{ noteIds: string[] }[]>(META.unlockJob, []);
+    expect(jobs.map((job) => job.noteIds)).toEqual([[b]]);
   });
 });
 
@@ -220,8 +258,8 @@ describe("two folders' unlocks left part way", () => {
     await unlockFolder(server.client, null, work);
     await unlockFolder(server.client, null, home);
     expect(await getMeta(META.unlockJob, [])).toEqual([
-      { folderId: work, noteIds: [a] },
-      { folderId: home, noteIds: [b] },
+      { folderId: work, noteIds: [a], lockTs: (await db().folders.get(work))!.ts.lock },
+      { folderId: home, noteIds: [b], lockTs: (await db().folders.get(home))!.ts.lock },
     ]);
 
     server.handlers["vault:unlockNote"] = () => ({ status: "ok" });
@@ -232,7 +270,7 @@ describe("two folders' unlocks left part way", () => {
     expect(await getMeta(META.unlockJob, null)).toBeNull();
   });
 
-  test("one kept as an older version kept it (a single one) is still resumed", async () => {
+  test("one kept by an older version, without the stamp it was unlocked with, is let go: its notes stay locked", async () => {
     const server = acceptingServer();
     const work = await createFolder({ parentId: null, name: "仕事" });
     const a = await createNote({ folderId: work, title: "A" });
@@ -241,7 +279,10 @@ describe("two folders' unlocks left part way", () => {
     await unlockFolder(server.client, null, work);
     await setMeta(META.unlockJob, { folderId: work, noteIds: [a] });
     server.handlers["vault:unlockNote"] = () => ({ status: "ok" });
-    expect(await resumeUnlockJob(server.client, null)).toMatchObject({ done: 1, pending: [] });
+    const before = server.callsTo("vault:unlockNote").length;
+    expect(await resumeUnlockJob(server.client, null)).toBeNull();
+    expect(server.callsTo("vault:unlockNote")).toHaveLength(before);
+    expect((await db().notes.get(a))?.locked).toBe(true);
     expect(await getMeta(META.unlockJob, null)).toBeNull();
   });
 });
