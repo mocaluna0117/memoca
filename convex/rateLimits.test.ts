@@ -68,42 +68,57 @@ describe("how much one account may send in a while", () => {
     vi.useRealTimers();
   });
 
+  /** A whole Todo of reminders, the most one call takes: the account's limit at once. */
+  const whole = () =>
+    Array.from({ length: LIMITS.reminders.capacity }, (_, i) => reminder(`item-${i}:hourBefore`));
+
   test("past the limit a call is refused, with how long to wait, and writes nothing", async () => {
     const t = setup();
     const { as } = await signedIn(t, "authuser_a");
-    for (let i = 0; i < LIMITS.reminders.capacity; i++) {
-      await as.mutation(api.reminders.replace, { reminders: [] });
-    }
+    expect(await as.mutation(api.reminders.replace, { reminders: whole() })).toEqual({ status: "ok" });
     const refused = await refusal(
-      as.mutation(api.reminders.replace, { reminders: [reminder("a:hourBefore")] }),
+      as.mutation(api.reminders.replace, { reminders: [reminder("new:hourBefore")] }),
     );
     expect(refused?.code).toBe("RATE_LIMITED");
     expect(refused?.retryAfter).toBeGreaterThan(0);
-    expect(await as.query(api.reminders.list, {})).toEqual([]);
+    const kept = await as.query(api.reminders.list, {});
+    expect(kept).toHaveLength(LIMITS.reminders.capacity);
+    expect(kept.some((row) => row.key === "new:hourBefore")).toBe(false);
+  });
+
+  test("reminders are counted by the rows written, not by the call", async () => {
+    const t = setup();
+    const { as } = await signedIn(t, "authuser_a");
+    const all = whole();
+    await as.mutation(api.reminders.replace, { reminders: all.slice(0, -10) });
+    // The ones kept as they were are not written again: ten more fill the bucket, no more.
+    expect(await as.mutation(api.reminders.replace, { reminders: all })).toEqual({ status: "ok" });
+    expect((await refusal(as.mutation(api.reminders.replace, { reminders: all })))?.code).toBe(
+      "RATE_LIMITED",
+    );
   });
 
   test("another account is not held back by it", async () => {
     const t = setup();
     const a = await signedIn(t, "authuser_a");
     const b = await signedIn(t, "authuser_b");
-    for (let i = 0; i < LIMITS.reminders.capacity; i++) {
-      await a.as.mutation(api.reminders.replace, { reminders: [] });
-    }
+    await a.as.mutation(api.reminders.replace, { reminders: whole() });
     expect((await refusal(a.as.mutation(api.reminders.replace, { reminders: [] })))?.code).toBe(
       "RATE_LIMITED",
     );
-    expect(await b.as.mutation(api.reminders.replace, { reminders: [] })).toEqual({ status: "ok" });
+    expect(await b.as.mutation(api.reminders.replace, { reminders: whole() })).toEqual({
+      status: "ok",
+    });
   });
 
   test("goes through again once the wait has passed", async () => {
     const t = setup();
     const { as } = await signedIn(t, "authuser_a");
-    for (let i = 0; i < LIMITS.reminders.capacity; i++) {
-      await as.mutation(api.reminders.replace, { reminders: [] });
-    }
+    await as.mutation(api.reminders.replace, { reminders: whole() });
     const refused = await refusal(as.mutation(api.reminders.replace, { reminders: [] }));
     vi.advanceTimersByTime(refused!.retryAfter!);
     expect(await as.mutation(api.reminders.replace, { reminders: [] })).toEqual({ status: "ok" });
+    expect(await as.query(api.reminders.list, {})).toEqual([]);
   });
 
   test("a count larger than the whole bucket takes all of it, and is not refused for good", async () => {

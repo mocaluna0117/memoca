@@ -107,9 +107,16 @@ export function useSendReminders(doc: Y.Doc | null, todoId: string | null) {
     let waiting = false;
     let waitedEnough = false;
     let fallback: ReturnType<typeof setTimeout> | undefined;
+    // Refused for the account's limit: nothing goes until then, and then the
+    // Todo as it is by that time (each send is the whole of it).
+    let limitedUntil = 0;
     const send = async () => {
       clearTimeout(timer);
       timer = undefined;
+      if (Date.now() < limitedUntil) {
+        timer = setTimeout(() => void send(), limitedUntil - Date.now());
+        return;
+      }
       if (notify.get(ON_KEY) !== "1") return;
       // Not until this device has what the server has (see caughtUp): then
       // sent, as the status says so. A mutation made offline would also
@@ -139,6 +146,7 @@ export function useSendReminders(doc: Y.Doc | null, todoId: string | null) {
         // Too many sent in a short while: sent again after the wait the server named.
         const limited = rateLimitedFor(error);
         if (limited !== null) {
+          limitedUntil = Date.now() + limited;
           clearTimeout(timer);
           timer = setTimeout(() => void send(), limited);
         }

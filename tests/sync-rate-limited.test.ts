@@ -96,3 +96,22 @@ test("the wait is read from the server's refusal, and kept within bounds", () =>
   expect(limited({ code: "UNAUTHENTICATED" })).toBeNull();
   expect(rateLimitedFor(new Error("network"))).toBeNull();
 });
+
+test("edits an earlier version set aside for the limit are sent again as the engine starts", async () => {
+  await db().outbox.put({
+    opId: "old",
+    kind: "note",
+    entityId: "n-old",
+    payload: { kind: "note", opId: "old", noteId: "n-old" },
+    createdAt: 0,
+    attempts: 3,
+    stuck: 1,
+    lastError:
+      '[CONVEX M(sync:push)] Uncaught ConvexError: {"code":"RATE_LIMITED","message":"多すぎます。","retryAfter":1000}',
+  });
+  const { state, client } = server();
+  state.limitedUntil = 0;
+  engine = new SyncEngine(client);
+  await engine.start("me");
+  await vi.waitFor(async () => expect(await db().outbox.get("old")).toBeUndefined(), WAIT);
+}, 20_000);

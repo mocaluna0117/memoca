@@ -24,7 +24,6 @@ export const replace = mutation({
   args: { reminders: v.array(reminderV) },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    await spend(ctx, "reminders", user._id);
     if (args.reminders.length > MAX_REMINDERS) {
       return { status: "rejected" as const, reason: "tooMany" as const };
     }
@@ -48,12 +47,15 @@ export const replace = mutation({
       .query("reminders")
       .withIndex("by_user_key", (q) => q.eq("userId", user._id))
       .take(MAX_REMINDERS * 2);
+    // The rows written, each with its schedule: what the account's limit counts.
+    let changed = 0;
     for (const row of kept) {
       const want = wanted.get(row.key);
       if (want && want.at === row.at && want.title === row.title && want.body === row.body) {
         wanted.delete(row.key);
         continue;
       }
+      changed += 1;
       if (row.scheduledId) await ctx.scheduler.cancel(row.scheduledId);
       if (!want) {
         await ctx.db.delete(row._id);
@@ -64,10 +66,14 @@ export const replace = mutation({
       await ctx.db.patch(row._id, { at: want.at, title: want.title, body: want.body, scheduledId });
     }
     for (const want of wanted.values()) {
+      changed += 1;
       const reminderId = await ctx.db.insert("reminders", { userId: user._id, ...want });
       const scheduledId = await ctx.scheduler.runAt(want.at, internal.reminders.fire, { reminderId });
       await ctx.db.patch(reminderId, { scheduledId });
     }
+    // Last, once the rows written are known: refused, none of them is kept,
+    // nor any schedule (a mutation's throw undoes both).
+    await spend(ctx, "reminders", user._id, changed);
     return { status: "ok" as const };
   },
 });

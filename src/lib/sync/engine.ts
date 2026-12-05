@@ -1152,12 +1152,18 @@ export class SyncEngine {
 
   /**
    * Edits set aside (by an earlier version of this, or before the server's
-   * answer said why) for a refusal that was for want of sign-in alone:
-   * nothing wrong with them, so sent again.
+   * answer said why) for a refusal that was for want of sign-in alone, or
+   * for the account having sent too much for a while (before this version
+   * waited for that): nothing wrong with them, so sent again.
    */
   private async sendAgainSignedOut(): Promise<void> {
     const changed = await db()
-      .outbox.filter((entry) => entry.stuck !== undefined && signedOutError(entry.lastError ?? ""))
+      .outbox.filter(
+        (entry) =>
+          entry.stuck !== undefined &&
+          (signedOutError(entry.lastError ?? "") ||
+            (entry.lastError ?? "").includes('"RATE_LIMITED"')),
+      )
       .modify((entry) => {
         delete entry.stuck;
         entry.attempts = 0;

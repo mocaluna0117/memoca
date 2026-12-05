@@ -25,8 +25,12 @@ export const LIMITS = {
    * converted, at once.
    */
   uploads: { kind: "token bucket", rate: 2000, period: HOUR, capacity: 500 },
-  /** The Todo's reminders, sent whole as they change (reminders.replace). */
-  reminders: { kind: "token bucket", rate: 240, period: HOUR, capacity: 60 },
+  /**
+   * The Todo's reminders written, each with its schedule (reminders.replace,
+   * sent whole as the Todo changes, at least one a call): a whole Todo of
+   * them (MAX_REMINDERS) at once.
+   */
+  reminders: { kind: "token bucket", rate: 2000, period: HOUR, capacity: 500 },
 } satisfies Record<string, RateLimitConfig & { capacity: number }>;
 
 export type LimitName = keyof typeof LIMITS;
