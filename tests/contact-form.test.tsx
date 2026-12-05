@@ -50,8 +50,10 @@ describe("お問い合わせのフォーム", () => {
     await type(textarea(), "タブが切り替わりません");
     await act(async () => submit().click());
     expect(h.send).toHaveBeenCalledWith(
-      expect.objectContaining({ body: "タブが切り替わりません", email: undefined, from: "help", website: undefined }),
+      expect.objectContaining({ body: "タブが切り替わりません", from: "help" }),
     );
+    expect(h.send.mock.calls[0]![0]).not.toHaveProperty("email");
+    expect(h.send.mock.calls[0]![0]).not.toHaveProperty("website");
     expect(host.textContent).toContain("送りました");
   });
 
@@ -60,9 +62,36 @@ describe("お問い合わせのフォーム", () => {
     await type(textarea(), "ログインできません");
     expect(submit().disabled).toBe(true);
     await type(emailField()!, "someone@example.com");
-    await act(async () => submit().click());
-    expect(h.send).toHaveBeenCalledWith(expect.objectContaining({ email: "someone@example.com" }));
+    const relay = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", relay);
+    try {
+      await act(async () => submit().click());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // Through the site, which tells Convex who sent it (app/api/inquiry).
+    expect(h.send).not.toHaveBeenCalled();
+    const [address, init] = relay.mock.calls[0] as unknown as [string, RequestInit];
+    expect(address).toBe("/api/inquiry");
+    expect(JSON.parse(init.body as string)).toMatchObject({
+      body: "ログインできません",
+      email: "someone@example.com",
+      from: "help",
+    });
     expect(host.textContent).toContain("someone@example.com あてに");
+  });
+
+  test("signed out: what the site says is wrong is shown", async () => {
+    await render(null);
+    await type(textarea(), "ログインできません");
+    await type(emailField()!, "someone@example.com");
+    vi.stubGlobal("fetch", async () => Response.json({ code: "RATE_LIMITED", message: "続けて送られています。" }, { status: 400 }));
+    try {
+      await act(async () => submit().click());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("続けて送られています。");
   });
 
   test("what the server says is wrong is shown, and what was written stays", async () => {

@@ -2,7 +2,7 @@ import { HOUR, RateLimiter } from "@convex-dev/rate-limiter";
 import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { internalMutation, mutation, query } from "./_generated/server";
+import { type MutationCtx, internalMutation, mutation, query } from "./_generated/server";
 import { MAX_EMAIL_LENGTH, MAX_INQUIRY_LENGTH, inquiryFromValidator } from "./lib/inquiry";
 import { isAdmin, requireAdmin } from "./lib/admin";
 import { getUser } from "./lib/user";
@@ -21,9 +21,84 @@ const limits = new RateLimiter(components.rateLimiter, {
   // Someone signed in: three in a row, then about one every ten minutes.
   inquiry: { kind: "token bucket", rate: 6, period: HOUR, capacity: 3 },
   // From the front page, signed out, everyone together: what a script could
-  // send there has a ceiling, and buries no more than an hour's worth.
+  // send there has a ceiling, and buries no more than an hour's worth. Only
+  // for a page from before the relay (below), or while it is not set up.
   anonymousInquiry: { kind: "fixed window", rate: 20, period: HOUR },
+  // Signed out, through the site's relay (http.ts /inquiry): each sender (a
+  // keyed hash of their address, made by the site) a few an hour, and all of
+  // them together a ceiling well above what people send.
+  relayedInquiry: { kind: "fixed window", rate: 5, period: HOUR },
+  relayedInquiries: { kind: "fixed window", rate: 200, period: HOUR },
 });
+
+const sentV = {
+  body: v.string(),
+  /** Where to answer someone signed out; an account's own address otherwise. */
+  email: v.optional(v.string()),
+  from: inquiryFromValidator,
+  userAgent: v.string(),
+  build: v.string(),
+  website: v.optional(v.string()),
+};
+
+type Sent = {
+  body: string;
+  email?: string;
+  from: Doc<"inquiries">["from"];
+  userAgent: string;
+  build: string;
+  website?: string;
+};
+
+const RATE_LIMITED = () =>
+  new ConvexError({
+    code: "RATE_LIMITED",
+    message: "続けて送られています。しばらくしてから、もう一度送ってください。",
+  });
+
+/**
+ * What every inquiry is held to before it is kept: some text, not too much,
+ * an address to answer at when signed out. Its body trimmed, and the address
+ * answered at; null for a bot's (the hidden field filled in), kept nowhere.
+ */
+function checked(args: Sent, user: Doc<"users"> | null): { body: string; email: string } | null {
+  const body = args.body.trim();
+  if (!body) {
+    throw new ConvexError({ code: "EMPTY", message: "お問い合わせの内容を入力してください。" });
+  }
+  if (body.length > MAX_INQUIRY_LENGTH) {
+    throw new ConvexError({
+      code: "TOO_LONG",
+      message: `お問い合わせは ${MAX_INQUIRY_LENGTH} 文字までです。`,
+    });
+  }
+  const email = user ? user.email : (args.email ?? "").trim();
+  if (!user && (email.length > MAX_EMAIL_LENGTH || !ADDRESS.test(email))) {
+    throw new ConvexError({ code: "BAD_EMAIL", message: "返信先のメールアドレスを確かめてください。" });
+  }
+  if (args.website) return null;
+  return { body, email };
+}
+
+/** Keeps an inquiry that passed, and tells the admins. */
+async function keep(
+  ctx: MutationCtx,
+  args: Sent,
+  user: Doc<"users"> | null,
+  { body, email }: { body: string; email: string },
+): Promise<void> {
+  const inquiryId = await ctx.db.insert("inquiries", {
+    userId: user?._id ?? null,
+    email,
+    body,
+    from: args.from,
+    userAgent: args.userAgent.slice(0, 300),
+    build: args.build.slice(0, 64),
+    createdAt: Date.now(),
+    readAt: null,
+  });
+  await ctx.scheduler.runAfter(0, internal.inquiries.tellAdmins, { inquiryId });
+}
 
 /**
  * An inquiry sent from お問い合わせ: kept for the admins, who are told by a
@@ -32,53 +107,38 @@ const limits = new RateLimiter(components.rateLimiter, {
  * filled in is a bot's: taken as sent, and kept nowhere.
  */
 export const send = mutation({
-  args: {
-    body: v.string(),
-    /** Where to answer someone signed out; an account's own address otherwise. */
-    email: v.optional(v.string()),
-    from: inquiryFromValidator,
-    userAgent: v.string(),
-    build: v.string(),
-    website: v.optional(v.string()),
-  },
+  args: sentV,
   returns: v.null(),
   handler: async (ctx, args) => {
-    const body = args.body.trim();
-    if (!body) {
-      throw new ConvexError({ code: "EMPTY", message: "お問い合わせの内容を入力してください。" });
-    }
-    if (body.length > MAX_INQUIRY_LENGTH) {
-      throw new ConvexError({
-        code: "TOO_LONG",
-        message: `お問い合わせは ${MAX_INQUIRY_LENGTH} 文字までです。`,
-      });
-    }
     const user = await getUser(ctx);
-    const email = user ? user.email : (args.email ?? "").trim();
-    if (!user && (email.length > MAX_EMAIL_LENGTH || !ADDRESS.test(email))) {
-      throw new ConvexError({ code: "BAD_EMAIL", message: "返信先のメールアドレスを確かめてください。" });
-    }
-    if (args.website) return null;
+    const passed = checked(args, user);
+    if (!passed) return null;
     const allowed = user
       ? await limits.limit(ctx, "inquiry", { key: user._id })
       : await limits.limit(ctx, "anonymousInquiry");
-    if (!allowed.ok) {
-      throw new ConvexError({
-        code: "RATE_LIMITED",
-        message: "続けて送られています。しばらくしてから、もう一度送ってください。",
-      });
-    }
-    const inquiryId = await ctx.db.insert("inquiries", {
-      userId: user?._id ?? null,
-      email,
-      body,
-      from: args.from,
-      userAgent: args.userAgent.slice(0, 300),
-      build: args.build.slice(0, 64),
-      createdAt: Date.now(),
-      readAt: null,
-    });
-    await ctx.scheduler.runAfter(0, internal.inquiries.tellAdmins, { inquiryId });
+    if (!allowed.ok) throw RATE_LIMITED();
+    await keep(ctx, args, user, passed);
+    return null;
+  },
+});
+
+/**
+ * An inquiry sent signed out, through the site's relay (http.ts /inquiry),
+ * with who sent it as the site tells: a keyed hash of their address. Each
+ * sender is held to a few an hour, so a script sending from one place no
+ * longer fills the hour for everyone else.
+ */
+export const sendRelayed = internalMutation({
+  args: { ...sentV, sender: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { sender, ...args }) => {
+    const passed = checked(args, null);
+    if (!passed) return null;
+    const mine = await limits.limit(ctx, "relayedInquiry", { key: sender.slice(0, 128) });
+    if (!mine.ok) throw RATE_LIMITED();
+    const all = await limits.limit(ctx, "relayedInquiries");
+    if (!all.ok) throw RATE_LIMITED();
+    await keep(ctx, args, null, passed);
     return null;
   },
 });

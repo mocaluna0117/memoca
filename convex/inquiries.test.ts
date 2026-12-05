@@ -174,3 +174,72 @@ describe("お問い合わせ", () => {
     expect(args).toMatchObject({ title: "お問い合わせが届きました", body: "通知は届きますか 二行目", url: "/app/admin" });
   });
 });
+
+describe("お問い合わせ, sent signed out through the site's relay", () => {
+  const SECRET = "relay-secret-for-tests";
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-30T00:00:00Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    delete process.env.INQUIRY_RELAY_SECRET;
+  });
+
+  const relay = (t: T, sender: string, more: Record<string, unknown> = {}, secret = SECRET) =>
+    t.fetch("/inquiry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ ...sent("ログインできません", { email: "someone@example.com" }), sender, ...more }),
+    });
+  const kept = (t: T) => t.run(async (ctx) => (await ctx.db.query("inquiries").collect()).length);
+
+  test("not set up here: said so, so the site sends it as before, and nothing kept", async () => {
+    const t = setup();
+    const response = await relay(t, "sender-a");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ code: "RELAY_UNCONFIGURED" });
+    expect(await kept(t)).toBe(0);
+  });
+
+  test("only from the site, which knows the secret", async () => {
+    const t = setup();
+    process.env.INQUIRY_RELAY_SECRET = SECRET;
+    expect((await relay(t, "sender-a", {}, "guessed")).status).toBe(401);
+    expect(await kept(t)).toBe(0);
+    expect((await relay(t, "sender-a")).status).toBe(200);
+    expect(await kept(t)).toBe(1);
+  });
+
+  test("a script sending from one place fills its own hour, not everyone else's", async () => {
+    const t = setup();
+    process.env.INQUIRY_RELAY_SECRET = SECRET;
+    // Twenty sent straight to Convex, signed out: the shared hour is full.
+    for (let index = 0; index < 20; index += 1) {
+      await t.mutation(api.inquiries.send, sent(`spam ${index}`, { email: "bot@example.com" }));
+    }
+    await expect(t.mutation(api.inquiries.send, sent("honest", { email: "a@example.com" }))).rejects.toThrow(
+      /続けて/,
+    );
+    // Through the site: five from one sender, then that sender waits.
+    for (let index = 0; index < 5; index += 1) expect((await relay(t, "script")).status).toBe(200);
+    const sixth = await relay(t, "script");
+    expect(sixth.status).toBe(400);
+    expect(await sixth.json()).toMatchObject({ code: "RATE_LIMITED" });
+    // Someone else, from elsewhere, is not held up by either.
+    expect((await relay(t, "someone-else")).status).toBe(200);
+  });
+
+  test("what is wrong with it is said in the inquiry's own words; a bot's kept nowhere", async () => {
+    const t = setup();
+    process.env.INQUIRY_RELAY_SECRET = SECRET;
+    const empty = await relay(t, "sender-a", { body: "   " });
+    expect(empty.status).toBe(400);
+    expect(await empty.json()).toMatchObject({ code: "EMPTY" });
+    const badAddress = await relay(t, "sender-a", { email: "a@example.com?bcc=x" });
+    expect(await badAddress.json()).toMatchObject({ code: "BAD_EMAIL" });
+    expect((await relay(t, "sender-a", { website: "https://spam.example" })).status).toBe(200);
+    expect((await relay(t, "sender-a", { extra: "field" })).status).toBe(400);
+    expect(await kept(t)).toBe(0);
+  });
+});

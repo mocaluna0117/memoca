@@ -12,12 +12,35 @@ import { Textarea } from "@/components/ui/textarea";
 import { PAGE_BUILD } from "@/lib/build";
 import { type ContactFrom, MAX_CONTACT_LENGTH } from "@/lib/contact";
 
+/** What the site's relay said was wrong (app/api/inquiry), in its words. */
+class NotSent extends Error {
+  constructor(readonly said: unknown) {
+    super("inquiry not sent");
+  }
+}
+
 /** What the server said was wrong, in its words; else something general. */
 function reason(error: unknown): string {
-  const message = error instanceof ConvexError ? (error.data as { message?: unknown })?.message : undefined;
+  const data =
+    error instanceof ConvexError ? error.data : error instanceof NotSent ? error.said : undefined;
+  const message = (data as { message?: unknown } | null | undefined)?.message;
   return typeof message === "string"
     ? message
     : "送れませんでした。インターネットにつながっているか確かめて、もう一度送ってください。";
+}
+
+/**
+ * Sent signed out: through the site (app/api/inquiry), which says to Convex
+ * who sent it, so a script sending many from one place fills no one else's
+ * hour.
+ */
+async function sendSignedOut(sent: Record<string, unknown>): Promise<void> {
+  const response = await fetch("/api/inquiry", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(sent),
+  });
+  if (!response.ok) throw new NotSent(await response.json().catch(() => null));
 }
 
 /**
@@ -74,14 +97,15 @@ export function ContactForm({ from, accountEmail }: { from: ContactFrom; account
         setSending(true);
         setError(null);
         try {
-          await send({
+          const sent = {
             body,
-            email: accountEmail === null ? email : undefined,
             from,
             userAgent: navigator.userAgent,
             build: PAGE_BUILD,
-            website: website || undefined,
-          });
+            ...(website ? { website } : {}),
+          };
+          if (accountEmail === null) await sendSignedOut({ ...sent, email });
+          else await send(sent);
           setSent(true);
         } catch (failure) {
           setError(reason(failure));
