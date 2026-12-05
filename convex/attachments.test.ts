@@ -1248,3 +1248,53 @@ describe("the weekly look over stored files", () => {
     }
   });
 });
+
+describe("the hourly look over uploads", () => {
+  test("deletes an upload no row took once no write can take it, and leaves younger ones and those taken", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      const userId = await seedUser(t, AUTH_A);
+      const [unused, taken] = await t.run(async (ctx) => [
+        await ctx.storage.store(new Blob([new Uint8Array([1])])),
+        await ctx.storage.store(new Blob([new Uint8Array([2])])),
+      ]);
+      await t.run(async (ctx) => {
+        await ctx.db.insert("attachments", {
+          userId,
+          attachmentId: "a1",
+          noteId: "n1",
+          status: "committed",
+          storageId: taken,
+          reservedBytes: 0,
+          bytes: 1,
+          mime: "image/png",
+          name: "a.png",
+          locked: false,
+          width: 1,
+          height: 1,
+          unreferencedAt: null,
+          deletedAt: null,
+          expiresAt: null,
+          seq: 1,
+          createdAt: Date.now(),
+        });
+      });
+      // An hour short of the day its word holds for: a write could still take it.
+      vi.setSystemTime(Date.now() + CLAIM_TTL_MS - 60 * 60 * 1000);
+      const young = await t.run(async (ctx) => ctx.storage.store(new Blob([new Uint8Array([3])])));
+      await t.mutation(internal.attachments.sweepUnclaimedUploads, {});
+      expect(await t.run(async (ctx) => (await ctx.db.system.query("_storage").collect()).length)).toBe(3);
+
+      // Past it: before, it stayed until the weekly look, up to a week on.
+      vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1000);
+      await t.mutation(internal.attachments.sweepUnclaimedUploads, {});
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      const left = await t.run(async (ctx) => (await ctx.db.system.query("_storage").collect()).map((f) => f._id));
+      expect(left.sort()).toEqual([taken, young].sort());
+      expect(left).not.toContain(unused);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

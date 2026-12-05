@@ -10,6 +10,14 @@ crons.interval(
   internal.attachments.reapReservations,
 );
 
+/** Delete uploads no write took, once none can any more. */
+crons.interval(
+  "delete unclaimed uploads",
+  { hours: 1 },
+  internal.attachments.sweepUnclaimedUploads,
+  {},
+);
+
 /** Delete trashed items past their owner's retention window. */
 crons.cron("purge expired trash", "15 18 * * *", internal.trash.purgeExpired);
 

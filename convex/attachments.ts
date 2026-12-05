@@ -14,7 +14,7 @@ import {
 import { sealedV } from "./lib/ops";
 import { allNotesReported, isInUse, settleUse, unusedSince } from "./lib/refs";
 import { openSeq } from "./lib/seq";
-import { CLAIMS_REAPED, claimUpload, fileTombstone, reapClaims } from "./lib/files";
+import { CLAIMS_REAPED, CLAIM_TTL_MS, claimUpload, fileTombstone, reapClaims } from "./lib/files";
 import { withinLimits } from "./lib/limits";
 import { PER_OP_BYTES, spend } from "./lib/rateLimits";
 import { getConfig, requireUser } from "./lib/user";
@@ -534,21 +534,7 @@ export const reconcileStorage = internalMutation({
 
     let removed = 0;
     for (const file of page.page) {
-      const attachment = await ctx.db
-        .query("attachments")
-        .withIndex("by_storage", (q) => q.eq("storageId", file._id))
-        .first();
-      if (attachment) continue;
-      const snapshot = await ctx.db
-        .query("noteSnapshots")
-        .withIndex("by_storage", (q) => q.eq("storageId", file._id))
-        .first();
-      if (snapshot) continue;
-      const version = await ctx.db
-        .query("noteVersions")
-        .withIndex("by_storage", (q) => q.eq("storageId", file._id))
-        .first();
-      if (version) continue;
+      if (await heldByRow(ctx, file._id)) continue;
       // Give a just-uploaded file time to have its row written.
       if (Date.now() - file._creationTime < RESERVATION_TTL_MS) continue;
       await ctx.storage.delete(file._id);
@@ -562,6 +548,66 @@ export const reconcileStorage = internalMutation({
       });
     }
     return { removed, isDone: page.isDone, cursor: page.continueCursor };
+  },
+});
+
+/** Whether a file, a note's snapshot or a note's version points at a stored file. */
+async function heldByRow(ctx: MutationCtx, storageId: Id<"_storage">): Promise<boolean> {
+  const attachment = await ctx.db
+    .query("attachments")
+    .withIndex("by_storage", (q) => q.eq("storageId", storageId))
+    .first();
+  if (attachment) return true;
+  const snapshot = await ctx.db
+    .query("noteSnapshots")
+    .withIndex("by_storage", (q) => q.eq("storageId", storageId))
+    .first();
+  if (snapshot) return true;
+  const version = await ctx.db
+    .query("noteVersions")
+    .withIndex("by_storage", (q) => q.eq("storageId", storageId))
+    .first();
+  return version !== null;
+}
+
+/**
+ * Uploads looked over by {@link sweepUnclaimedUploads}: those made in the
+ * hours before the day their words of upload hold (CLAIM_TTL_MS), more than
+ * an hour's worth, so that a run missed is made up by the next.
+ */
+const UNCLAIMED_WINDOW_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * Deletes uploads no row took, once no write can take them any more: a
+ * write takes an upload only while the word of it said before it was made
+ * still holds (lib/files uploadedSize), for a day. Left to the weekly
+ * reconcile, an upload URL taken and not used kept its file, of whatever
+ * size, up to a week. Runs hourly, newest first, a batch at a time.
+ */
+export const sweepUnclaimedUploads = internalMutation({
+  args: { before: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const newest = args.before ?? Date.now() - CLAIM_TTL_MS;
+    const oldest = Date.now() - CLAIM_TTL_MS - UNCLAIMED_WINDOW_MS;
+    let removed = 0;
+    for await (const file of ctx.db.system
+      .query("_storage")
+      .withIndex("by_creation_time", (q) =>
+        q.gt("_creationTime", oldest).lt("_creationTime", newest),
+      )
+      .order("desc")) {
+      if (!(await heldByRow(ctx, file._id))) {
+        await ctx.storage.delete(file._id);
+        removed += 1;
+      }
+      if (await nearLimit(ctx)) {
+        await ctx.scheduler.runAfter(0, internal.attachments.sweepUnclaimedUploads, {
+          before: file._creationTime,
+        });
+        break;
+      }
+    }
+    return { removed };
   },
 });
 
