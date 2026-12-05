@@ -7,6 +7,16 @@ export const HOME = "/app";
  */
 export const ASKED_FOR = "x-memoca-asked-for";
 
+/**
+ * The request header src/proxy.ts marks a page with that is the same for
+ * everyone (/offline): drawn without the account's token, as the service
+ * worker keeps it, past a sign-out, for whoever uses the browser next.
+ */
+export const ACCOUNTLESS = "x-memoca-accountless";
+
+/** Pages drawn without the account's token (see ACCOUNTLESS). */
+export const ACCOUNTLESS_PAGES: readonly string[] = ["/offline"];
+
 /** An address that is not really a base of ours, to read a path against. */
 const PROBE = "https://probe.invalid";
 

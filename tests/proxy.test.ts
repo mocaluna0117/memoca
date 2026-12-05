@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { NextRequest } from "next/server";
 import { describe, expect, test } from "vitest";
-import { ASKED_FOR } from "@/lib/auth/next";
+import { ACCOUNTLESS, ASKED_FOR } from "@/lib/auth/next";
 import { NONCE_HEADER, contentSecurityPolicy } from "@/lib/csp";
 import { config, proxy } from "@/proxy";
 
@@ -24,6 +24,18 @@ describe("the address the proxy tells the workspace layout", () => {
   test("is told only for the notes, their pages, and the quick note", () => {
     expect(askedFor("http://localhost/app/settings")).toBe("/app/settings");
     expect(askedFor("http://localhost/sign-in")).toBeNull();
+  });
+});
+
+describe("the page the service worker keeps for anyone", () => {
+  const accountless = (url: string, headers: Record<string, string> = {}) =>
+    proxy(new NextRequest(url, { headers })).headers.get(`x-middleware-request-${ACCOUNTLESS}`);
+
+  test("/offline is drawn without the account's token, and no other page", () => {
+    expect(accountless("http://localhost/offline")).toBe("1");
+    expect(accountless("http://localhost/app")).toBeNull();
+    // Whatever a browser sent under the same name goes.
+    expect(accountless("http://localhost/app", { [ACCOUNTLESS]: "1" })).toBeNull();
   });
 });
 

@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { ASKED_FOR } from "@/lib/auth/next";
+import { ACCOUNTLESS, ACCOUNTLESS_PAGES, ASKED_FOR } from "@/lib/auth/next";
 import { NONCE_HEADER, contentSecurityPolicy, newNonce } from "@/lib/csp";
 
 /**
@@ -8,8 +8,10 @@ import { NONCE_HEADER, contentSecurityPolicy, newNonce } from "@/lib/csp";
  *
  * It also tells the workspace layout which address was asked for, so that
  * someone not signed in can be sent to sign in and back to exactly that
- * address, with a redirect the service worker does not keep as the page.
- * Whatever a browser sent under the same name is replaced.
+ * address, with a redirect the service worker does not keep as the page;
+ * and marks a page the service worker keeps for anyone (/offline), drawn
+ * without the account's token. Whatever a browser sent under the same names
+ * is replaced.
  */
 export function proxy(request: NextRequest) {
   const headers = new Headers(request.headers);
@@ -20,6 +22,9 @@ export function proxy(request: NextRequest) {
     asked.searchParams.delete("_rsc");
     headers.set(ASKED_FOR, asked.pathname + asked.search);
   }
+  // A page kept for everyone (the service worker's /offline): without the token.
+  headers.delete(ACCOUNTLESS);
+  if (ACCOUNTLESS_PAGES.includes(pathname)) headers.set(ACCOUNTLESS, "1");
 
   const nonce = newNonce();
   const policy = contentSecurityPolicy(nonce, process.env.NODE_ENV === "development");

@@ -4,6 +4,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { SerwistProvider } from "@serwist/turbopack/react";
 import { CachePages } from "@/components/providers/cache-pages";
 import { AppProviders } from "@/components/providers/app-providers";
+import { ACCOUNTLESS } from "@/lib/auth/next";
 import { getToken } from "@/lib/auth/server";
 import { NONCE_HEADER } from "@/lib/csp";
 import { t } from "@/lib/i18n/ja";
@@ -33,8 +34,11 @@ export const viewport: Viewport = {
 };
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const initialToken = await getToken();
-  const nonce = (await headers()).get(NONCE_HEADER) ?? undefined;
+  const asked = await headers();
+  // Not in a page the service worker keeps for whoever uses the browser
+  // next (/offline): a sign-out does not take that away.
+  const initialToken = asked.get(ACCOUNTLESS) ? null : await getToken();
+  const nonce = asked.get(NONCE_HEADER) ?? undefined;
   return (
     <html
       lang="ja"
