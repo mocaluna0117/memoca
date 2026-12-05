@@ -51,6 +51,7 @@ export function LockRepairs() {
   const copiesWarned = useRef(false);
   const plainCopiesWarned = useRef(false);
   const leftUnlockedWarned = useRef(false);
+  const unprovenWarned = useRef(false);
 
   useEffect(() => {
     mounted.current = true;
@@ -75,6 +76,13 @@ export function LockRepairs() {
     if (report.unlockResumed) toast.success("フォルダのロックを外す処理を再開しました");
     if (report.notesLocked > 0)
       toast.success(`ロックが途中だったメモ ${report.notesLocked} 件をロックしました`);
+    if (report.unlocksUnproven.length > 0 && !unprovenWarned.current) {
+      unprovenWarned.current = true;
+      toast.warning(
+        `ほかの端末でロックが外されたと届いたメモが ${report.unlocksUnproven.length} 件ありますが、外したのがご自身か確かめられませんでした。この端末ではロックしたままにしています。メモを開くと、受け入れるかどうかを選べます。`,
+        { duration: 30_000 },
+      );
+    }
     if (report.notesLeftUnlocked.length > 0 && !leftUnlockedWarned.current) {
       leftUnlockedWarned.current = true;
       toast.warning(

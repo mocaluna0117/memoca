@@ -579,12 +579,40 @@ export class SyncEngine {
     consume();
   }
 
-  private async receive(batch: PullBatch): Promise<void> {
+  /**
+   * Takes in unlocks held here once proven, or said by the person to be
+   * theirs (vault/unlock-proof): a batch of their rows alone, in turn with
+   * those from the server, the cursor left where it is.
+   */
+  takeUnlocks(rows: PullBatch["notes"]): Promise<void> {
+    const taken = new Set(rows.map((row) => row.noteId));
+    const run = this.receiving.then(async () => {
+      const cursor = await getMeta<number>(META.cursor, 0);
+      await this.receive(
+        {
+          headSeq: cursor,
+          cursor,
+          complete: true,
+          serverTime: Date.now(),
+          folders: [],
+          notes: rows,
+          updates: [],
+          snapshots: [],
+          attachments: [],
+        } as unknown as PullBatch,
+        taken,
+      );
+    });
+    this.receiving = run.catch(() => this.set({ state: "error" }));
+    return run;
+  }
+
+  private async receive(batch: PullBatch, taken?: ReadonlySet<string>): Promise<void> {
     if (this.stopped) return;
     syncClock(batch.serverTime);
     this.set({ state: "syncing", catchingUp: !batch.complete });
 
-    const { needBodies, reload, incoming, renamed } = await applyBatch(batch);
+    const { needBodies, reload, incoming, renamed } = await applyBatch(batch, taken);
 
     for (const update of incoming) {
       if (!update.iv) {
@@ -755,6 +783,11 @@ export class SyncEngine {
     // awaiting the sealed body) and drop the sealed parts held here.
     const note = await database.notes.get(body.noteId);
     if (note?.locked && body.keyEpoch < note.keyEpoch) return;
+    // Nor one under a later epoch: an unlock (or lock) this device has not
+    // taken (vault/unlock-proof), the server's text, which would take the
+    // place of the sealed parts held here. Asked for again once the note's
+    // row has caught up.
+    if (note?.locked && body.keyEpoch > note.keyEpoch) return;
     const snapshot = body.snapshot;
     const bytes = !snapshot
       ? null

@@ -370,6 +370,8 @@ async function unlockOnce(client: ConvexReactClient, noteId: string): Promise<Lo
       snapshot: snapshot as never,
       attachments: swaps as never,
       ts: unlockTs,
+      // For the person's other devices: the unlock was theirs (vault/unlock-proof).
+      proof: (await vault.sealUnlockProof(noteId, epoch)) as never,
     });
   } catch (error) {
     if (uploaded.length > 0) {

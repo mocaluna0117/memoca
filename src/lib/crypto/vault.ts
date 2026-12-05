@@ -58,6 +58,9 @@ const CLOSE_GRACE_MS = 1500;
 /** Why the vault closed: someone asked, or nobody did anything for a while. */
 export type CloseReason = "manual" | "idle";
 
+/** What an unlock proof holds: its context (ctx.unlockProof) says what it is of. */
+const UNLOCK_PROOF = new TextEncoder().encode("unlocked");
+
 class VaultSession {
   private key: CryptoKey | null = null;
   private noteKeys = new Map<string, CryptoKey>();
@@ -292,6 +295,36 @@ class VaultSession {
     const key = await importAesKey(raw);
     wipe(raw);
     return key;
+  }
+
+  /* --------------------------------------------------------------- unlocks */
+
+  /**
+   * Seals that the person took a note's lock off, for the epoch it is
+   * unlocked at: only a vault of theirs can, so their other devices take the
+   * unlock as theirs only with it (vault/unlock-proof).
+   */
+  async sealUnlockProof(noteId: string, epoch: number): Promise<Sealed> {
+    const sealed = await seal(this.require(), UNLOCK_PROOF, ctx.unlockProof(noteId, epoch));
+    return { ct: toArrayBuffer(sealed.ct), iv: toArrayBuffer(sealed.iv) };
+  }
+
+  /** Whether `proof` is this vault's, for this note and epoch. */
+  async checkUnlockProof(noteId: string, epoch: number, proof: Sealed): Promise<boolean> {
+    try {
+      const plain = await open(
+        this.require(),
+        toBytes(proof.ct),
+        toBytes(proof.iv),
+        ctx.unlockProof(noteId, epoch),
+      );
+      return (
+        plain.length === UNLOCK_PROOF.length && plain.every((byte, i) => byte === UNLOCK_PROOF[i])
+      );
+    } catch (cause) {
+      if (cause instanceof VaultLockedError) throw cause;
+      return false;
+    }
   }
 
   /* --------------------------------------------------------------- folders */

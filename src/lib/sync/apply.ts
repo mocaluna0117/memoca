@@ -8,6 +8,7 @@ import { ZERO_STAMP, isNewer } from "@/lib/hlc";
 import { purgeMediaCache } from "@/lib/media/media-cache";
 import type { Folder, Note } from "@/lib/types";
 import { dropIntents } from "@/lib/vault/lock-intents";
+import { heldUnlocks, holdUnlock, letGoHeld, unlocksToHold } from "@/lib/vault/unlock-proof";
 
 /** `null` is the signed-out case, which never reaches {@link applyBatch}. */
 export type PullBatch = NonNullable<FunctionReturnType<typeof api.sync.pull>>;
@@ -155,8 +156,16 @@ export async function markHeldBeforeLock(noteId: string, keyEpoch: number): Prom
 const toNote = (remote: RemoteNote): Note => ({ ...remote });
 const toFolder = (remote: RemoteFolder): Folder => ({ ...remote });
 
-export async function applyBatch(batch: PullBatch): Promise<ApplyResult> {
+export async function applyBatch(
+  batch: PullBatch,
+  /** Unlocks to take as they come: proven already, or said by the person to be theirs (vault/unlock-proof). */
+  taken: ReadonlySet<string> = new Set(),
+): Promise<ApplyResult> {
   const database = db();
+  // Unlocks of notes held locked here with no proof this vault opens: held,
+  // and the note left as it is. Checked before the transaction, which
+  // opening a proof with the vault would end.
+  const hold = await unlocksToHold(batch.notes, taken);
   const needBodies = new Set<string>();
   const renamed: string[] = [];
   const reload = new Set<string>();
@@ -199,11 +208,20 @@ export async function applyBatch(batch: PullBatch): Promise<ApplyResult> {
           // A lock this device set out to make goes with it: a note made
           // again under its id is not the one it meant to lock.
           await dropIntents([remote.noteId]);
+          await letGoHeld([remote.noteId]);
+          continue;
+        }
+        if (hold.has(remote.noteId)) {
+          // Nothing of it taken: not the unlock, nor what came with it.
+          await holdUnlock(remote);
           continue;
         }
         const local = await database.notes.get(remote.noteId);
         const merged = local ? mergeNote(local, remote) : toNote(remote);
         await database.notes.put(merged);
+        // An unlock held from before, which the note has moved past (locked
+        // again elsewhere, or this one taken).
+        await letGoHeld([remote.noteId], merged.keyEpoch);
         if (local && !local.locked && merged.locked) {
           await markHeldBeforeLock(remote.noteId, merged.keyEpoch);
         }
@@ -223,6 +241,8 @@ export async function applyBatch(batch: PullBatch): Promise<ApplyResult> {
         }
       }
 
+      // Notes whose unlock is held: their body as the unlock left it is not fetched.
+      const held = new Set(Object.keys(await heldUnlocks()));
       for (const remote of batch.updates) {
         const own = await database.updates.where("opId").equals(remote.opId).first();
         if (own) {
@@ -233,7 +253,7 @@ export async function applyBatch(batch: PullBatch): Promise<ApplyResult> {
         } else if (remote.payload === undefined) {
           // This device's own, by the server's record, yet not here (the
           // local data was wiped since): its bytes come back with the body.
-          needBodies.add(remote.noteId);
+          if (!held.has(remote.noteId)) needBodies.add(remote.noteId);
         } else {
           const data = new Uint8Array(remote.payload);
           const iv = remote.iv ? new Uint8Array(remote.iv) : undefined;
@@ -291,7 +311,7 @@ export async function applyBatch(batch: PullBatch): Promise<ApplyResult> {
             links: body?.links,
             updatedAt: Date.now(),
           });
-        } else {
+        } else if (!held.has(remote.noteId)) {
           needBodies.add(remote.noteId);
         }
         // `lastUpdateSeq` is only carried on the note row, which is not resent
@@ -303,6 +323,7 @@ export async function applyBatch(batch: PullBatch): Promise<ApplyResult> {
       }
 
       for (const header of batch.snapshots) {
+        if (held.has(header.noteId)) continue;
         const body = await database.bodies.get(header.noteId);
         if (
           !body ||

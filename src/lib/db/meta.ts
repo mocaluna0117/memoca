@@ -50,6 +50,8 @@ export const META = {
   unlockJob: "unlockJob",
   /** Notes this device set out to lock, with the epoch each had then (vault/cascade). */
   lockIntents: "lockIntents",
+  /** Unlocks of notes held locked here, not taken: no proof of the person's yet (vault/unlock-proof). */
+  heldUnlocks: "heldUnlocks",
   /** Copies of other notes' files the server refused, and what they copied. */
   refusedCopies: "refusedCopies",
   /**

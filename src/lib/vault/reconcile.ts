@@ -14,6 +14,7 @@ import { retireLockedTabs } from "@/lib/quick/locked-tabs";
 import { renameFolder } from "@/lib/sync/mutations";
 import { attachmentRefs } from "@/lib/sync/ydoc";
 import { NOTHING_UNCOVERED, lockUncovered, resumeUnlockJob } from "./cascade";
+import { settleHeldUnlocks } from "./unlock-proof";
 import { lockCoverage, needsLock } from "./model";
 
 export type VaultHealth = {
@@ -338,6 +339,10 @@ export type RepairReport = {
   /** Plaintext notes inside a locked folder this device did not set out to lock, left for the person: their names. */
   notesLeftUnlocked: string[];
   unlockResumed: boolean;
+  /** Unlocks held here, proven now with the vault open, and taken. */
+  unlocksTaken: number;
+  /** Held unlocks no proof of the person's came with: the notes (vault/unlock-proof). */
+  unlocksUnproven: string[];
   /** Files copied into locked notes that now have an encrypted copy there. */
   copiesLocked: number;
   /** Files copied into locked notes whose copy does not fit the allowance. */
@@ -369,6 +374,8 @@ export function repairLocks(
       notesLocked: 0,
       notesLeftUnlocked: [],
       unlockResumed: false,
+      unlocksTaken: 0,
+      unlocksUnproven: [],
       copiesLocked: 0,
       copiesTooLarge: 0,
       plainCopies: 0,
@@ -382,6 +389,12 @@ export function repairLocks(
     // Before the copies below: a tab's pictures added to its locked note get theirs in this pass.
     report.tabsRetired = await retireLockedTabs(client).catch(() => 0);
     if (!vault.isUnlocked) return report;
+    // First: what is held of the notes below is what the rest goes on.
+    if (engine) {
+      const unlocks = await settleHeldUnlocks((rows) => engine.takeUnlocks(rows)).catch(() => null);
+      report.unlocksTaken = unlocks?.taken ?? 0;
+      report.unlocksUnproven = unlocks?.unproven ?? [];
+    }
     report.namesRestored = await unsealFolderNames();
     const resumed = await resumeUnlockJob(client, engine).catch(() => null);
     report.unlockResumed = Boolean(resumed && resumed.total > 0 && resumed.pending.length === 0);

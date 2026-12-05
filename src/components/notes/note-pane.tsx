@@ -41,6 +41,7 @@ import { coveringFolderOf, lockCoverage, needsLock } from "@/lib/vault/model";
 import { type LockReport, changeNote } from "@/lib/vault/cascade";
 import { useConvex } from "convex/react";
 import { useSyncEngine } from "@/components/providers/sync-provider";
+import { HeldUnlockBanner } from "@/components/vault/held-unlock-banner";
 import { copiesLeftNotice, useLockActions } from "@/components/vault/use-lock-actions";
 import { FolderPicker } from "@/components/folders/folder-picker";
 import { VersionHistory } from "@/components/notes/version-history";
@@ -541,6 +542,7 @@ export function NotePane({
           </div>
         ) : (
           <>
+            {note.locked ? <HeldUnlockBanner noteId={noteId} /> : null}
             {pendingLock ? (
               <div role="status" className="bg-muted/60 flex flex-wrap items-center gap-3 border-b px-4 py-3 text-sm">
                 <Lock className="text-muted-foreground size-4 shrink-0" aria-hidden />
