@@ -30,6 +30,7 @@ import { DISABLED_EXTENSIONS } from "@/components/editor/quotes";
 import { DICTIONARY, SCHEMA } from "@/components/editor/schema";
 import { sortTodo, todoDue } from "@/components/editor/todo-due";
 import { japaneseChecks } from "@/components/editor/japanese-lists";
+import { safeMediaUrls } from "@/components/editor/safe-media-urls";
 import { usePlainTextCopy } from "@/components/editor/plain-copy";
 import { TODO_TIDY, deleteAcross, lineAt, makeDetail, makeItem, todoOnly } from "@/components/editor/todo-only";
 import { TodoDuePicker } from "@/components/notes/todo-due-picker";
@@ -421,6 +422,7 @@ const TodoEditor = memo(function TodoEditor({
         disableExtensions: NOT_ITEMS,
         extensions: [
           todoOnly(),
+          safeMediaUrls,
           // 「」 and a space, as [] and a space, taken off an item's start.
           japaneseChecks,
           listKeys(),

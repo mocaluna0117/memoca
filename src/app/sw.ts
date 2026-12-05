@@ -14,7 +14,7 @@ import {
   type SerwistPlugin,
 } from "serwist";
 import { PAGES_CACHE, SHELL_CACHE } from "@/lib/db/caches";
-import { MEDIA_CACHE } from "@/lib/media/media-cache";
+import { MEDIA_CACHE, isOwnStorage } from "@/lib/media/media-cache";
 import webpAsset from "@/lib/media/webp-asset.json";
 import argonAsset from "@/lib/crypto/argon-asset.json";
 import { version as pdfjsVersion } from "pdfjs-dist/package.json";
@@ -30,6 +30,8 @@ declare const self: ServiceWorkerGlobalScope;
 
 /** The build this worker is of, written in by esbuild (serwist/[path]/route.ts). */
 declare const MEMOCA_BUILD: string;
+/** The app's Convex deployment, written in the same way: "" when the build had none. */
+declare const MEMOCA_CONVEX_URL: string;
 
 /** Pages served offline from a copy of their own, whatever their query string. */
 const SHELLS = new Set(["/app", "/quick"]);
@@ -214,7 +216,8 @@ const serwist: Serwist = new Serwist({
     {
       // Uploaded images and videos are immutable once stored, so the first
       // view is the only one that needs the network.
-      matcher: ({ url }) => /\.convex\.(cloud|site)$/.test(url.hostname),
+      // The app's own deployment's only (lib/media/media-cache isOwnStorage).
+      matcher: ({ url }) => isOwnStorage(url, MEMOCA_CONVEX_URL),
       handler: {
         handle: async ({ request, event }) => {
           // Asked not to be kept, such as a note's body: straight through.

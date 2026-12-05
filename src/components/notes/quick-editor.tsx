@@ -33,6 +33,7 @@ import { MemocaFormattingToolbar } from "@/components/editor/image-crop";
 import { imeCommit } from "@/components/editor/ime-commit";
 import { straySelection } from "@/components/editor/stray-selection";
 import { japaneseLists } from "@/components/editor/japanese-lists";
+import { safeMediaUrls } from "@/components/editor/safe-media-urls";
 import { usePlainTextCopy } from "@/components/editor/plain-copy";
 import { type LinesAnchor, type LinesTaken, linesForTodo, putBackLines, removeLines } from "@/lib/quick/move-lines";
 import { linesBelow } from "@/components/editor/line-below";
@@ -157,6 +158,7 @@ export const QuickEditor = memo(function QuickEditor({
         disableExtensions: DISABLED_EXTENSIONS,
         extensions: [
           japaneseLists,
+          safeMediaUrls,
           quoteShortcuts,
           listKeys(),
           toggles(),

@@ -14,6 +14,7 @@ import { Download, FileText, Maximize2, Minus, Plus, X } from "lucide-react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useEffect, useRef, useState } from "react";
 import { downloadBlockFile } from "@/components/editor/file-download-button";
+import { safeMediaUrl } from "@/components/editor/safe-media-urls";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { db } from "@/lib/db";
@@ -45,7 +46,9 @@ export const memocaFileBlock = createReactBlockSpec(createFileBlockConfig, {
   render: (props) => <MemocaFile {...props} />,
   toExternalHTML: (props) => {
     if (!props.block.props.url) return <p>Add file</p>;
-    const link = <a href={props.block.props.url}>{props.block.props.name || props.block.props.url}</a>;
+    // Copied out to another app, a link only to where a file may be (safe-media-urls).
+    const { url, name } = props.block.props;
+    const link = safeMediaUrl(url) ? <a href={url}>{name || url}</a> : <span>{name || "ファイル"}</span>;
     return props.block.props.caption ? (
       <LinkWithCaption caption={props.block.props.caption}>{link}</LinkWithCaption>
     ) : (

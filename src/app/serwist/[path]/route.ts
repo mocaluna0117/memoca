@@ -24,6 +24,10 @@ export const { dynamic, dynamicParams, revalidate, generateStaticParams, GET } =
     ],
     // Which build the worker is of, for a page it takes over to compare with its own.
     esbuildOptions: {
-      define: { MEMOCA_BUILD: JSON.stringify(process.env.VERCEL_GIT_COMMIT_SHA ?? "dev") },
+      define: {
+        MEMOCA_BUILD: JSON.stringify(process.env.VERCEL_GIT_COMMIT_SHA ?? "dev"),
+        // Whose stored files the worker keeps (lib/media/media-cache isOwnStorage).
+        MEMOCA_CONVEX_URL: JSON.stringify(process.env.NEXT_PUBLIC_CONVEX_URL ?? ""),
+      },
     },
   });

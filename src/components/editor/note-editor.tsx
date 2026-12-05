@@ -69,6 +69,7 @@ import { onTitleEnter } from "@/components/editor/title-enter";
 import { stuckToggles } from "@/components/editor/stuck-toggles";
 import { computeDropPosition, toggles } from "@/components/editor/toggles";
 import { japaneseLists } from "@/components/editor/japanese-lists";
+import { safeMediaUrls } from "@/components/editor/safe-media-urls";
 import { caretAboveKeyboard } from "@/components/editor/caret-above-keyboard";
 import { sideMenuAwayOnInput } from "@/components/editor/side-menu-input";
 import { DISABLED_EXTENSIONS, quoteShortcuts } from "@/components/editor/quotes";
@@ -309,6 +310,7 @@ function EditorSurface({
         disableExtensions: DISABLED_EXTENSIONS,
         extensions: [
           japaneseLists,
+          safeMediaUrls,
           quoteShortcuts,
           listKeys(),
           toggles(),

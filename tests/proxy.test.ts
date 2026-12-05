@@ -75,6 +75,7 @@ describe("the policy every page is served with", () => {
     expect(policy).toContain(`'nonce-${nonce}'`);
     expect(policy).toContain("'strict-dynamic'");
     expect(policy).toContain("object-src 'none'");
+    expect(policy).toContain("form-action 'self'");
     // Next reads the policy from the request to put the nonce on its scripts.
     expect(response.headers.get("x-middleware-request-content-security-policy")).toBe(policy);
   });

@@ -22,6 +22,9 @@ export function contentSecurityPolicy(nonce: string, dev = false): string {
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
+    // A form, should one ever get into a page, sends nowhere but here: the
+    // app's own forms are handled by their scripts and send nothing.
+    "form-action 'self'",
     "frame-ancestors 'none'",
   ].join("; ");
 }
