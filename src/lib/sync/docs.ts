@@ -79,6 +79,12 @@ type Handle = {
   previewAt: number;
   /** The first line still to be written, and the write of it due, while one waits. */
   previewDue: { preview: string; timer: ReturnType<typeof setTimeout> } | null;
+  /**
+   * Built while the vault was closed: a locked note, its sealed parts left
+   * out, so empty. Built again before an editor gets it once the vault is
+   * open (acquireDoc), or read again in place for one that has it then.
+   */
+  withoutKey: boolean;
   detach: () => void;
 };
 
@@ -109,14 +115,15 @@ function announce(noteId: string) {
 
 /**
  * Rebuilds a note's CRDT document from what this device has stored: the merged
- * snapshot first, then every update on top, decrypting as needed.
+ * snapshot first, then every update on top, decrypting as needed. Whether
+ * sealed parts were left out, the vault being closed.
  */
 async function hydrate(
   noteId: string,
   note: Note | undefined,
   doc: Y.Doc,
   { skip }: { skip?: (update: LocalUpdate) => boolean } = {},
-): Promise<void> {
+): Promise<boolean> {
   const database = db();
   const snapshot = await database.snapshots.get(noteId);
   const updates = (await database.updates.where("noteId").equals(noteId).toArray()).filter(
@@ -125,8 +132,10 @@ async function hydrate(
   updates.sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER));
 
   const locked = note?.locked === true;
+  const vaultOpen = vault.isUnlocked;
+  let leftOut = false;
   const key =
-    locked && note?.wrappedKey && vault.isUnlocked
+    locked && note?.wrappedKey && vaultOpen
       ? await vault
           .noteKey(noteId, note.keyEpoch, note.wrappedKey)
           .catch((cause: unknown) => Promise.reject(unreadable("鍵", cause)))
@@ -144,7 +153,11 @@ async function hydrate(
       Y.applyUpdate(doc, data, ORIGIN.load);
       return;
     }
-    if (!key) return; // Locked and no key: the document stays empty on purpose.
+    if (!key) {
+      // Locked and no key: the document stays empty on purpose.
+      if (!vaultOpen) leftOut = true;
+      return;
+    }
     const { open } = await import("@/lib/crypto/primitives");
     const { ctx } = await import("@/lib/crypto/context");
     const context =
@@ -166,6 +179,7 @@ async function hydrate(
       ),
     );
   }
+  return leftOut;
 }
 
 /** A part of a locked note that could not be read, named, keeping the error's own name. */
@@ -467,8 +481,9 @@ async function openHandle(noteId: string): Promise<Handle> {
   const doc = new Y.Doc();
   const database = db();
   const [note, body] = await Promise.all([database.notes.get(noteId), database.bodies.get(noteId)]);
+  let withoutKey: boolean;
   try {
-    await hydrate(noteId, note, doc);
+    withoutKey = await hydrate(noteId, note, doc);
   } catch (error) {
     doc.destroy();
     throw error;
@@ -486,6 +501,7 @@ async function openHandle(noteId: string): Promise<Handle> {
     stampTimer: null,
     previewAt: 0,
     previewDue: null,
+    withoutKey,
     detach: () => {},
   };
 
@@ -511,19 +527,37 @@ async function openHandle(noteId: string): Promise<Handle> {
  * one note would each save only their own edits.
  */
 export async function acquireDoc(noteId: string): Promise<Y.Doc> {
-  const existing = handles.get(noteId);
-  if (existing) {
-    existing.refs += 1;
-    return existing.doc;
+  for (;;) {
+    let handle = handles.get(noteId);
+    if (!handle) {
+      let pending = opening.get(noteId);
+      if (!pending) {
+        pending = openHandle(noteId).finally(() => opening.delete(noteId));
+        opening.set(noteId, pending);
+      }
+      handle = await pending;
+    }
+    // Built ahead while the vault was closed (a locked note's row pressed,
+    // then the vault opened from its pane): empty, and an editor given it
+    // showed an empty note until another was opened, and could write an
+    // empty first block of its own into it. Built again, now with the key.
+    if (handle.withoutKey && vault.isUnlocked && dropUnheld(handle)) continue;
+    handle.refs += 1;
+    return handle.doc;
   }
-  let pending = opening.get(noteId);
-  if (!pending) {
-    pending = openHandle(noteId).finally(() => opening.delete(noteId));
-    opening.set(noteId, pending);
-  }
-  const handle = await pending;
-  handle.refs += 1;
-  return handle.doc;
+}
+
+/**
+ * Lets go of a document nobody holds and nothing waits to be saved from,
+ * at once: for it to be built again. Whether it was.
+ */
+function dropUnheld(handle: Handle): boolean {
+  if (handle.refs > 0 || handle.buffer.length > 0 || handle.writing || handle.timer) return false;
+  if (handle.previewDue || handle.stampTimer) return false;
+  handle.detach();
+  handle.doc.destroy();
+  if (handles.get(handle.noteId) === handle) handles.delete(handle.noteId);
+  return true;
 }
 
 export async function releaseDoc(noteId: string): Promise<void> {
@@ -611,12 +645,13 @@ export async function reloadDoc(
   const fresh = new Y.Doc();
   try {
     const note = await db().notes.get(noteId);
-    await hydrate(noteId, note, fresh);
+    const withoutKey = await hydrate(noteId, note, fresh);
     // Closed meanwhile: nobody is showing it any more.
     if (handles.get(noteId) !== handle) return;
     // Replace contents in place so open editors keep their binding.
     Y.applyUpdate(handle.doc, Y.encodeStateAsUpdate(fresh), ORIGIN.remote);
     handle.keyEpoch = note?.keyEpoch ?? handle.keyEpoch;
+    handle.withoutKey = withoutKey;
   } finally {
     fresh.destroy();
   }
@@ -674,6 +709,17 @@ vault.onBeforeClose({
     await Promise.allSettled([...writesInFlight]);
   },
   pending: hasUnsavedEdits,
+});
+
+// A document held open while the vault was closed, built without its
+// sealed parts, is read again in place once it opens: nobody held is built
+// again as it is next taken up (acquireDoc). This window's alone: the
+// vault is opened in each window by itself.
+vault.subscribe((unlocked) => {
+  if (!unlocked) return;
+  for (const handle of handles.values()) {
+    if (handle.withoutKey && handle.refs > 0) void reloadDoc(handle.noteId, { fromPeer: true });
+  }
 });
 
 /**

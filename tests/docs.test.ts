@@ -12,11 +12,14 @@ import {
   openDoc,
   releaseDoc,
   reloadDoc, PREVIEW_EVERY_MS, WARM_MS, warmDoc } from "@/lib/sync/docs";
+import { ctx } from "@/lib/crypto/context";
+import { seal } from "@/lib/crypto/primitives";
+import { type VaultRecord, prepareVault, unlockWithPassword, vault } from "@/lib/crypto/vault";
 import { onAlert } from "@/lib/sync/alerts";
 import { bodyFragment, extractText } from "@/lib/sync/ydoc";
 import type { Note } from "@/lib/types";
 import { valid } from "./helpers/blocknote";
-import { zero } from "./helpers/seed";
+import { FAST_ARGON, zero } from "./helpers/seed";
 
 const note = (noteId: string): Note => ({
   noteId,
@@ -171,6 +174,70 @@ describe("a document built ahead of its editor (a row pressed, a note chosen)", 
     await settle();
     expect(openDoc("n1")).toBeUndefined();
     expect((await stored()).getText("t").toString()).toBe("先に開いた文書への編集");
+  });
+});
+
+describe("a locked note's document built while the vault was closed", () => {
+  const PASSWORD = "パスワード";
+  const SECRET = "金庫の中のメモ";
+  let record: VaultRecord;
+  const text = (doc: Y.Doc) => doc.getText("t").toString();
+
+  /** A note locked under epoch 1, its one edit sealed, and the vault closed. */
+  beforeEach(async () => {
+    const prepared = await prepareVault(PASSWORD, FAST_ARGON);
+    record = { ...prepared.record, passkeys: [], version: 1 };
+    prepared.adopt();
+    const { key, wrapped } = await vault.createNoteKey("n2", 1);
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, SECRET);
+    const sealed = await seal(key, Y.encodeStateAsUpdate(doc), ctx.yjsUpdate("n2", 1));
+    doc.destroy();
+    await db().notes.put({ ...note("n2"), locked: true, keyEpoch: 1, wrappedKey: wrapped });
+    await db().updates.add({
+      noteId: "n2",
+      seq: 1,
+      opId: "u1",
+      keyEpoch: 1,
+      data: sealed.ct,
+      iv: sealed.iv,
+      pushed: 1,
+      createdAt: 0,
+    });
+    vault.lock();
+  });
+
+  afterEach(async () => {
+    while (openDoc("n2")) await releaseDoc("n2");
+    vault.lock();
+  });
+
+  test("built ahead (its row pressed), then the vault opened from its pane: the editor gets it read with the key", async () => {
+    warmDoc("n2");
+    await vi.waitFor(() => expect(openDoc("n2")).toBeDefined());
+    expect(text(openDoc("n2")!)).toBe("");
+    await unlockWithPassword(record, PASSWORD);
+    const doc = await acquireDoc("n2");
+    expect(text(doc)).toBe(SECRET);
+    expect(openDoc("n2")).toBe(doc);
+  });
+
+  test("held open while the vault was closed, it is read again in place as the vault opens", async () => {
+    const doc = await acquireDoc("n2");
+    expect(text(doc)).toBe("");
+    await unlockWithPassword(record, PASSWORD);
+    await vi.waitFor(() => expect(text(doc)).toBe(SECRET));
+    expect(openDoc("n2")).toBe(doc);
+  });
+
+  test("built with the vault open, it is the one built ahead, not built again", async () => {
+    await unlockWithPassword(record, PASSWORD);
+    warmDoc("n2");
+    await vi.waitFor(() => expect(openDoc("n2")).toBeDefined());
+    const ahead = openDoc("n2");
+    const doc = await acquireDoc("n2");
+    expect(doc).toBe(ahead);
+    expect(text(doc)).toBe(SECRET);
   });
 });
 
