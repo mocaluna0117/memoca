@@ -24,7 +24,7 @@ import {
 import { reloadDoc, withDetachedDoc } from "@/lib/sync/docs";
 import { extractText, firstLine } from "@/lib/sync/ydoc";
 import { noteName } from "@/lib/note-name";
-import { consentToPlainCopies } from "@/lib/vault/plain-consent";
+import { consentToPlainCopiesOf } from "@/lib/vault/plain-consent";
 
 export type LockOutcome =
   /**
@@ -183,7 +183,10 @@ async function lockOnce(
     await allowCopiesElsewhere(
       client,
       noteId,
-      swaps.map((swap) => swap.attachmentId as string),
+      swaps.map((swap) => ({
+        attachmentId: swap.attachmentId as string,
+        wrappedKey: swap.wrappedKey as { ct: ArrayBuffer },
+      })),
     ).catch(() => undefined);
     return { status: "ok", copiesLeft: copies.left };
   } finally {
@@ -196,30 +199,39 @@ async function lockOnce(
 
 /**
  * Lets the notes that are not locked and show a file a lock on this device
- * has just sealed be given a plaintext copy of it, here (see plain-consent).
- * The server held each of them in plaintext until now: a copy gives it
- * nothing it did not have, whatever it answers about which notes show them.
+ * has just sealed be given a plaintext copy of it, here (see plain-consent),
+ * while the file is held by the key this lock made for it
+ * (consentToPlainCopiesOf). What was sealed are bytes the server gave this
+ * device as the note's files: a copy of them gives it nothing it did not
+ * have, whatever it answers about which notes show them. The row a file was
+ * sealed by is the server's, though: put back as another locked note's file
+ * (its own key), the leave does not hold for it.
  */
 async function allowCopiesElsewhere(
   client: ConvexReactClient,
   noteId: string,
-  attachmentIds: string[],
+  sealed: { attachmentId: string; wrappedKey: { ct: ArrayBuffer } }[],
 ): Promise<void> {
-  const byNote = new Map<string, string[]>();
+  const byNote = new Map<string, typeof sealed>();
+  const keyOf = new Map(sealed.map((file) => [file.attachmentId, file]));
   // As many at a time as the server answers for.
-  for (let at = 0; at < attachmentIds.length; at += 50) {
+  for (let at = 0; at < sealed.length; at += 50) {
     const shown = await within(
-      client.query(api.attachments.usedBy, { attachmentIds: attachmentIds.slice(at, at + 50) }),
+      client.query(api.attachments.usedBy, {
+        attachmentIds: sealed.slice(at, at + 50).map((file) => file.attachmentId),
+      }),
       ASK_MS,
       "notes showing the files",
     );
     for (const [attachmentId, noteIds] of Object.entries(shown)) {
+      const file = keyOf.get(attachmentId);
+      if (!file) continue;
       for (const other of noteIds) {
-        if (other !== noteId) byNote.set(other, [...(byNote.get(other) ?? []), attachmentId]);
+        if (other !== noteId) byNote.set(other, [...(byNote.get(other) ?? []), file]);
       }
     }
   }
-  for (const [other, ids] of byNote) await consentToPlainCopies(other, ids);
+  for (const [other, files] of byNote) await consentToPlainCopiesOf(other, files);
 }
 
 /** The exact inverse of {@link lockNote}. */

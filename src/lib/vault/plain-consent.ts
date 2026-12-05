@@ -1,3 +1,4 @@
+import { sha256Hex } from "@/lib/bytes";
 import { db, getMeta, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { REF_PREFIX } from "@/lib/media/ref";
@@ -41,10 +42,42 @@ export async function consentToPlainCopies(
   });
 }
 
-/** Whether this device was told a note may have a plaintext copy of this file. */
-export async function plainCopyConsented(noteId: string, attachmentId: string): Promise<boolean> {
+/** A file's key as one sealing made it: what a leave given with that sealing is bound to. */
+async function keyMark(attachmentId: string, wrappedKey: { ct: ArrayBuffer }): Promise<string> {
+  return `${attachmentId}@${(await sha256Hex(wrappedKey.ct)).slice(0, 32)}`;
+}
+
+/**
+ * Lets a note have plaintext copies of files a lock on this device has just
+ * sealed, each only while it is held by the key that sealing made. Which
+ * files a note has is the server's to say: it could name another locked
+ * note's file as this one's to be sealed, and put that file's own row back
+ * after. Bound to the key made here, the leave is for what this device
+ * sealed (bytes the server gave it), never for that file.
+ */
+export async function consentToPlainCopiesOf(
+  noteId: string,
+  sealed: { attachmentId: string; wrappedKey: { ct: ArrayBuffer } }[],
+): Promise<void> {
+  const marks = await Promise.all(
+    sealed.map((file) => keyMark(file.attachmentId, file.wrappedKey)),
+  );
+  await consentToPlainCopies(noteId, marks);
+}
+
+/**
+ * Whether this device was told a note may have a plaintext copy of this
+ * file: as it is, or (consentToPlainCopiesOf) while it has the key given.
+ */
+export async function plainCopyConsented(
+  noteId: string,
+  attachmentId: string,
+  wrappedKey?: { ct: ArrayBuffer },
+): Promise<boolean> {
   const all = await getMeta<Consent>(META.plainConsent, {});
-  return all[noteId]?.includes(attachmentId) ?? false;
+  const given = all[noteId] ?? [];
+  if (given.includes(attachmentId)) return true;
+  return wrappedKey ? given.includes(await keyMark(attachmentId, wrappedKey)) : false;
 }
 
 /**

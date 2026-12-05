@@ -109,9 +109,17 @@ test("a lock lets the other notes that show its files be given plaintext copies,
   expect(convex.callsTo("attachments:usedBy").map((call) => call.args.attachmentIds)).toEqual([
     ["pic"],
   ]);
-  expect(await plainCopyConsented("other", "pic")).toBe(true);
+  // While the file has the key this lock made for it, and only then: the
+  // server could name another locked note's file as this note's, and put
+  // that file's own row (its own key) back after.
+  // The key as the lock sent it, which the file's row comes back with.
+  const [locked] = convex.callsTo("vault:lockNote");
+  const sealed = (locked!.args.attachments as { wrappedKey: { ct: ArrayBuffer } }[])[0]!.wrappedKey;
+  expect(await plainCopyConsented("other", "pic", sealed)).toBe(true);
+  expect(await plainCopyConsented("other", "pic")).toBe(false);
+  expect(await plainCopyConsented("other", "pic", { ct: new Uint8Array(48).buffer })).toBe(false);
   // Not the note locked: it never has a plaintext copy.
-  expect(await plainCopyConsented(noteId, "pic")).toBe(false);
+  expect(await plainCopyConsented(noteId, "pic", sealed)).toBe(false);
 });
 
 test("a lock that does not go through lets nothing", async () => {

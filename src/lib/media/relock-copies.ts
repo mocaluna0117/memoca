@@ -367,7 +367,7 @@ async function planCopies(
       if (meta && !PLAIN_TYPES.includes(meta.mime)) continue;
       // Decrypted for this note only as someone here said: the reference may
       // be one the server wrote (see plain-consent). The note asks.
-      if (plain && !(await plainCopyConsented(noteId, row.attachmentId))) {
+      if (plain && !(await plainCopyConsented(noteId, row.attachmentId, row.wrappedKey))) {
         outcome.unconfirmed += 1;
         continue;
       }
@@ -494,7 +494,7 @@ export async function unconfirmedFiles(
   for (const file of await foreignFiles(noteId, ids)) {
     if (!("row" in file) || !file.row.locked) continue;
     const { row } = file;
-    if (await plainCopyConsented(noteId, row.attachmentId)) continue;
+    if (await plainCopyConsented(noteId, row.attachmentId, row.wrappedKey)) continue;
     const meta = await sealedMeta(row).catch(() => null);
     if (meta && !PLAIN_TYPES.includes(meta.mime)) continue;
     found.push({ attachmentId: row.attachmentId, name: meta?.name ?? row.name ?? "file" });
