@@ -60,7 +60,7 @@ pub async fn device_unlock_secret(webview: WebviewWindow, create: bool) -> Resul
 fn in_front(window: &WebviewWindow) -> bool {
     let until = Instant::now() + IN_FRONT_WAIT;
     loop {
-        if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
+        if window.is_visible().unwrap_or(false) && foreground(window) {
             return true;
         }
         if Instant::now() >= until {
@@ -68,6 +68,26 @@ fn in_front(window: &WebviewWindow) -> bool {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+#[cfg(not(windows))]
+fn foreground(window: &WebviewWindow) -> bool {
+    window.is_focused().unwrap_or(false)
+}
+
+/// The window in front, as Windows has it (as window.rs and app_window.rs
+/// read it too): not tao's focus, the window's own keyboard focus, which can
+/// follow the keyboard into the page (WebView2's window of its own) and leave
+/// the window in front reading as not focused.
+#[cfg(windows)]
+fn foreground(window: &WebviewWindow) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let Ok(ours) = window.hwnd() else {
+        return false;
+    };
+    // SAFETY: a plain read of the system's state, no pointer kept.
+    let front = unsafe { GetForegroundWindow() };
+    !front.is_null() && front as isize == ours.0 as isize
 }
 
 #[cfg(target_os = "macos")]
