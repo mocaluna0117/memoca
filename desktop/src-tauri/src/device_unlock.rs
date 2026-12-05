@@ -16,6 +16,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tauri::WebviewWindow;
 
@@ -48,11 +49,80 @@ pub async fn device_unlock_secret(webview: WebviewWindow, create: bool) -> Resul
         if !in_front(&webview) {
             return Err("cancelled (not in front)".to_string());
         }
-        platform::secret(create)
+        let asking = Asking::begin();
+        let secret = platform::secret(create);
+        bring_back(webview, asking);
+        secret
     })
     .await
     .map_err(|error| error.to_string())?
     .map(|secret| STANDARD.encode(secret))
+}
+
+/// How many checks are under way, or just over (see [`bring_back`]).
+static ASKING: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the computer is checking the person for the vault, or just has:
+/// Touch ID's window (and the keychain's, the first time after an update)
+/// or Windows Hello's is another app's, which takes the keyboard from
+/// Memoca's window. That is not another app clicked, and the window is not
+/// put away for it, pinned or not (window.rs, app_window.rs).
+pub fn is_asking() -> bool {
+    ASKING.load(Ordering::SeqCst) > 0
+}
+
+/// A check under way, for as long as it is held.
+struct Asking;
+
+impl Asking {
+    fn begin() -> Self {
+        ASKING.fetch_add(1, Ordering::SeqCst);
+        Asking
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        ASKING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// When the window that asked is looked at after the check, counted from its
+/// end: brought in front again at each look it is not.
+const LOOKS_AFTER: [Duration; 4] = [
+    Duration::ZERO,
+    Duration::from_millis(100),
+    Duration::from_millis(300),
+    Duration::from_millis(800),
+];
+
+/// Brings the window that asked back in front after the check, which may
+/// have left another app in use: the one the quick note handed the keyboard
+/// back to, or the one in front before (0.4.22, a window not pinned on top
+/// went behind it). The check held until the last look, for the window not
+/// to be put away meanwhile.
+fn bring_back(window: WebviewWindow, asking: Asking) {
+    let _ = std::thread::Builder::new()
+        .name("device-unlock-back".into())
+        .spawn(move || {
+            let _asking = asking;
+            let mut slept = Duration::ZERO;
+            for at in LOOKS_AFTER {
+                std::thread::sleep(at.saturating_sub(slept));
+                slept = at;
+                let (done, wait) = std::sync::mpsc::channel();
+                let looked = window.clone();
+                let posted = window.run_on_main_thread(move || {
+                    if looked.is_visible().unwrap_or(false) && !foreground(&looked) {
+                        crate::window::focus(&looked);
+                    }
+                    let _ = done.send(());
+                });
+                if posted.is_err() || wait.recv().is_err() {
+                    return;
+                }
+            }
+        });
 }
 
 /// Whether the window is shown and in front (the key window of the active
@@ -250,5 +320,22 @@ mod platform {
 
     pub fn secret(_create: bool) -> Result<Vec<u8>, String> {
         Err("unsupported".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_is_under_way_while_any_is_held() {
+        assert!(!is_asking());
+        let first = Asking::begin();
+        let second = Asking::begin();
+        assert!(is_asking());
+        drop(first);
+        assert!(is_asking());
+        drop(second);
+        assert!(!is_asking());
     }
 }

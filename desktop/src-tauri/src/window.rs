@@ -275,8 +275,12 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let handle = app.clone();
     window.on_window_event(move |event| match event {
         // Put away when another app is clicked, unless pinned. On Windows,
-        // not as its edge is dragged to resize it (see after_focus_lost).
-        WindowEvent::Focused(false) if !handle.state::<Store>().get().pinned => {
+        // not as its edge is dragged to resize it (see after_focus_lost);
+        // nor as Touch ID or Windows Hello takes the keyboard to open the
+        // vault (device_unlock.rs).
+        WindowEvent::Focused(false)
+            if !handle.state::<Store>().get().pinned && !crate::device_unlock::is_asking() =>
+        {
             #[cfg(target_os = "windows")]
             after_focus_lost(&handle);
             #[cfg(target_os = "macos")]
@@ -383,7 +387,7 @@ fn after_focus_lost(app: &AppHandle) {
             std::thread::sleep(Duration::from_millis(120));
             loop {
                 let Some(window) = window(&app) else { return };
-                if !window.is_visible().unwrap_or(false) {
+                if !window.is_visible().unwrap_or(false) || crate::device_unlock::is_asking() {
                     return;
                 }
                 let ours = window.hwnd().ok().map(|hwnd| hwnd.0 as isize);

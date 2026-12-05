@@ -319,9 +319,12 @@ fn after_focus_lost(app: &AppHandle) {
             let Some(window) = window(&handle) else {
                 return;
             };
+            // Not for Touch ID or Windows Hello in front, opening the vault
+            // (device_unlock.rs): that is not another app clicked.
             if handle.state::<Store>().get().app_pinned
                 || !window.is_visible().unwrap_or(false)
                 || window.is_focused().unwrap_or(true)
+                || crate::device_unlock::is_asking()
             {
                 return;
             }

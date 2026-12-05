@@ -172,6 +172,12 @@ jobs:
           jq -e --arg v "$version" '.version == $v' latest.json
           for platform in darwin-aarch64 darwin-x86_64 windows-x86_64; do
             jq -e --arg p "$platform" '(.platforms[$p].signature // "") | length > 0' latest.json
+            # Signed for this version (the trusted comment's version:): apps
+            # from 0.4.23 take no update whose signature does not say so
+            # (tauri.conf.json's requireSignedVersion).
+            jq -r --arg p "$platform" '.platforms[$p].signature' latest.json | base64 -d \
+              | grep '^trusted comment:' | tr '\t' '\n' | grep -xF "version:$version" >/dev/null \
+              || { echo "not signed for $version: $platform"; exit 1; }
           done
           assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
           for wanted in "Memoca_${version}_universal.dmg" "Memoca_${version}_x64-setup.exe" Memoca_universal.app.tar.gz; do
