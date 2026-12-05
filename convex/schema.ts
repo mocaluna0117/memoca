@@ -225,6 +225,21 @@ export default defineSchema({
     .index("by_note_seq", ["userId", "noteId", "seq"])
     .index("by_user_op", ["userId", "opId"]),
 
+  /**
+   * The files an account said it was about to upload, by their SHA-256 (hex),
+   * as it was given an address to upload to (attachments.reserve,
+   * notes.snapshotUploadUrl). Storage does not say who uploaded a file: a
+   * file is taken for an account only if that account said it would upload
+   * one with that very hash (lib/files.ts uploadedSize). Gone a day on.
+   */
+  uploadClaims: defineTable({
+    userId: v.id("users"),
+    sha256: v.string(),
+    expiresAt: v.number(),
+  })
+    .index("by_user_sha", ["userId", "sha256"])
+    .index("by_expires", ["expiresAt"]),
+
   /** Exactly one row per note: the merged Yjs state up to `coversThroughSeq`. */
   /**
    * Earlier versions of a note, kept for a while so it can be put back as it

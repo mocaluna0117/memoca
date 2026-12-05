@@ -754,7 +754,7 @@ async function applyAttachmentCommit(
     // Its note was purged while it was on its way: the row is only a
     // tombstone now. The upload is not kept, and the room it held goes back.
     // Unless another row holds the file already: then it is that row's.
-    if ((await uploadedSize(ctx, op.storageId)) !== null) await ctx.storage.delete(op.storageId);
+    if ((await uploadedSize(ctx, session.user._id, op.storageId)) !== null) await ctx.storage.delete(op.storageId);
     await ctx.db.patch(row._id, { status: "orphan", expiresAt: null, seq: seq.next() });
     session.reservedDelta -= row.reservedBytes;
     return reject(op.opId, "unknownAttachment");
@@ -765,7 +765,7 @@ async function applyAttachmentCommit(
   // already is not taken under this one: deleted under either, it would be
   // gone from the other, and this one could read what is not its own.
   if (!(await ctx.db.system.get(op.storageId))) return reject(op.opId, "missingUpload");
-  const actual = await uploadedSize(ctx, op.storageId);
+  const actual = await uploadedSize(ctx, session.user._id, op.storageId);
   if (actual === null) return reject(op.opId, "storageInUse");
 
   if (actual > row.reservedBytes) {

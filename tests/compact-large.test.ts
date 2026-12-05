@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import type { ConvexReactClient } from "convex/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as Y from "yjs";
+import { sha256Hex } from "@/lib/bytes";
 import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import "@/lib/media/attachments";
@@ -76,6 +77,10 @@ test("a note past what one row holds is compacted by a file uploaded, not refuse
   expect(call!.args.payload).toBeUndefined();
   expect(call!.args.size).toBeGreaterThan(900_000);
   expect(fetch).toHaveBeenCalledTimes(1);
+  // The address was asked for with the hash of the very bytes sent.
+  const sent = (vi.mocked(fetch).mock.calls[0]![1] as RequestInit).body as Blob;
+  const [asked] = fake.callsTo("notes:snapshotUploadUrl");
+  expect(asked!.args.sha256).toBe(await sha256Hex(await sent.arrayBuffer()));
 });
 
 test("a short one goes inline, as before", async () => {

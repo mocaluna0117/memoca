@@ -10,6 +10,8 @@ import {
   UNREFERENCED_GRACE_MS,
 } from "./lib/constants";
 import schema from "./schema";
+import { CLAIM_TTL_MS } from "./lib/files";
+import { hexSha256 } from "../tests/helpers/convex-upload";
 
 /**
  * convex-test needs to find every function module itself, which its bundler
@@ -25,6 +27,9 @@ const AUTH_B = "authuser_b";
 process.env.CONVEX_SITE_URL = "https://convex.test";
 
 const DAY = 24 * 60 * 60 * 1000;
+
+/** What a reservation says of the file the tests send: 100 bytes of zeros. */
+const ZEROS_100 = await hexSha256(new Blob([new Uint8Array(100)]));
 
 function setup() {
   const t = convexTest(schema, modules);
@@ -743,6 +748,7 @@ describe("a file purged with its note", () => {
         height: 1,
         locked: false,
         category: "image",
+        sha256: ZEROS_100,
       });
     await reserve("first");
     const storageId = await t.run((ctx) => ctx.storage.store(new Blob([new Uint8Array(100)])));
@@ -764,6 +770,129 @@ describe("a file purged with its note", () => {
     expect(await t.run(async (ctx) => (await ctx.storage.get(storageId)) !== null)).toBe(true);
   });
 
+  test("a file another account uploaded is neither taken nor let go of", async () => {
+    const t = setup();
+    await seedUser(t, AUTH_A);
+    await seedUser(t, AUTH_B);
+    const as = t.withIdentity({ subject: AUTH_A });
+    const other = t.withIdentity({ subject: AUTH_B });
+    await pushNote(as, "a");
+    await pushNote(other, "b");
+    const reserve = (caller: Caller, attachmentId: string, noteId: string, sha256: string) =>
+      caller.mutation(api.attachments.reserve, {
+        attachmentId,
+        noteId,
+        bytes: 100,
+        mime: "image/webp",
+        name: `${attachmentId}.webp`,
+        width: 1,
+        height: 1,
+        locked: false,
+        category: "image",
+        sha256,
+      });
+    // B's upload, its id somehow known to A before B's commit arrives.
+    const theirs = new Blob([new Uint8Array(100).fill(1)]);
+    await reserve(other, "theirs", "b", await hexSha256(theirs));
+    const storageId = await t.run((ctx) => ctx.storage.store(theirs));
+
+    await reserve(as, "mine", "a", ZEROS_100);
+    const taken = await as.mutation(api.sync.push, {
+      deviceId: "device-1",
+      ops: [{ kind: "attachment.commit", opId: "commit-mine", attachmentId: "mine", storageId }],
+    });
+    expect(taken.results[0]).toMatchObject({ status: "rejected", reason: "storageInUse" });
+    await as.mutation(api.notes.discardUploads, { storageIds: [storageId] });
+    expect(await t.run(async (ctx) => (await ctx.storage.get(storageId)) !== null)).toBe(true);
+
+    // And it is still B's to commit.
+    const own = await other.mutation(api.sync.push, {
+      deviceId: "device-2",
+      ops: [{ kind: "attachment.commit", opId: "commit-theirs", attachmentId: "theirs", storageId }],
+    });
+    expect(own.results[0]).toMatchObject({ status: "ok" });
+  });
+
+  test("an address to upload to is given only with the file's hash, and the word lasts a day", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      const userId = await seedUser(t, AUTH_A);
+      const as = t.withIdentity({ subject: AUTH_A });
+      await pushNote(as, "a");
+      const reserve = (sha256?: string) =>
+        as.mutation(api.attachments.reserve, {
+          attachmentId: "hashed",
+          noteId: "a",
+          bytes: 100,
+          mime: "image/webp",
+          name: "hashed.webp",
+          width: 1,
+          height: 1,
+          locked: false,
+          category: "image",
+          ...(sha256 === undefined ? {} : { sha256 }),
+        });
+      // A client from before: told to load again, and nothing written, its room included.
+      await expect(reserve()).rejects.toThrow(/UPDATE_REQUIRED/);
+      await expect(reserve("not a hash")).rejects.toThrow(/UPDATE_REQUIRED/);
+      await expect(as.mutation(api.notes.snapshotUploadUrl, {})).rejects.toThrow(/UPDATE_REQUIRED/);
+      expect(await file(t, "hashed")).toBeNull();
+      expect((await t.run((ctx) => ctx.db.get(userId)))?.reservedBytes).toBe(0);
+
+      expect(await reserve(ZEROS_100)).toMatchObject({ status: "ok" });
+      const claims = () => t.run(async (ctx) => (await ctx.db.query("uploadClaims").collect()).length);
+      expect(await claims()).toBe(1);
+      vi.advanceTimersByTime(CLAIM_TTL_MS + 1);
+      await t.mutation(internal.attachments.reapReservations, {});
+      expect(await claims()).toBe(0);
+      // Past its hour, an upload under it is not taken.
+      const storageId = await t.run((ctx) => ctx.storage.store(new Blob([new Uint8Array(100)])));
+      await reserve(await hexSha256(new Blob(["something else"])));
+      const late = await as.mutation(api.sync.push, {
+        deviceId: "device-1",
+        ops: [{ kind: "attachment.commit", opId: "commit-late", attachmentId: "hashed", storageId }],
+      });
+      expect(late.results[0]).toMatchObject({ status: "rejected", reason: "storageInUse" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a file sent again after its word ran out is taken under the new word, the old one not reaped yet", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      await seedUser(t, AUTH_A);
+      const as = t.withIdentity({ subject: AUTH_A });
+      await pushNote(as, "a");
+      const reserve = () =>
+        as.mutation(api.attachments.reserve, {
+          attachmentId: "again",
+          noteId: "a",
+          bytes: 100,
+          mime: "image/webp",
+          name: "again.webp",
+          width: 1,
+          height: 1,
+          locked: false,
+          category: "image",
+          sha256: ZEROS_100,
+        });
+      await reserve();
+      vi.advanceTimersByTime(CLAIM_TTL_MS + 1);
+      await reserve();
+      const storageId = await t.run((ctx) => ctx.storage.store(new Blob([new Uint8Array(100)])));
+      const pushed = await as.mutation(api.sync.push, {
+        deviceId: "device-1",
+        ops: [{ kind: "attachment.commit", opId: "commit-again", attachmentId: "again", storageId }],
+      });
+      expect(pushed.results[0]).toMatchObject({ status: "ok" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("one arriving after its note was purged is not kept, and the room it held goes back", async () => {
     const t = setup();
     const userId = await seedUser(t, AUTH_A);
@@ -779,6 +908,7 @@ describe("a file purged with its note", () => {
       height: 1,
       locked: false,
       category: "image",
+      sha256: ZEROS_100,
     });
     const storageId = await t.run((ctx) => ctx.storage.store(new Blob([new Uint8Array(100)])));
     await trash(t, "a");
@@ -954,6 +1084,7 @@ describe("the account's storage", () => {
         height: 1,
         locked: false,
         category: "image",
+        sha256: ZEROS_100,
       });
     await reserve(100);
     await t.run(async (ctx) => {
@@ -985,6 +1116,7 @@ describe("the account's storage", () => {
       height: null,
       locked: true,
       category: "video",
+      sha256: ZEROS_100,
     });
     expect(await file(t, "clip")).toMatchObject({ category: "video" });
   });

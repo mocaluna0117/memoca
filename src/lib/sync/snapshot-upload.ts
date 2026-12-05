@@ -4,7 +4,7 @@ import { FILE_MS, timeoutSignal } from "@/lib/time-limit";
 import type { ConvexReactClient } from "convex/react";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
-import { toArrayBuffer } from "@/lib/bytes";
+import { sha256Hex, toArrayBuffer } from "@/lib/bytes";
 
 /**
  * The largest snapshot sent inside the mutation itself, matching the server's
@@ -33,11 +33,16 @@ export async function uploadBytes(
   // The address asked for as before: a mutation given up on would still go
   // once the network was back (Convex's client keeps it), one for each try
   // made meanwhile. The sending itself is given a time (see time-limit).
-  const uploadUrl = await client.mutation(api.notes.snapshotUploadUrl, {});
+  // The bytes' hash goes with the ask: the server takes the file only from
+  // the account that said it would upload it (convex/lib/files claimUpload).
+  const body = toArrayBuffer(bytes);
+  const uploadUrl = await client.mutation(api.notes.snapshotUploadUrl, {
+    sha256: await sha256Hex(body),
+  });
   const response = await fetch(uploadUrl, {
     method: "POST",
     headers: { "Content-Type": contentType },
-    body: new Blob([toArrayBuffer(bytes)]),
+    body: new Blob([body]),
     signal: timeoutSignal(FILE_MS),
   });
   if (!response.ok) throw new Error(`upload refused: ${response.status}`);

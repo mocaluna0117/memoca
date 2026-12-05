@@ -25,6 +25,18 @@ import type { Note } from "@/lib/types";
 import { fakeConvex } from "./helpers/fake-convex";
 import { FAST_ARGON } from "./helpers/seed";
 
+// The stand-in files these tests use have no bytes: hashed by what they are
+// instead (lib/bytes sha256Hex), as the server is told before an upload.
+vi.mock("@/lib/bytes", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/bytes")>();
+  const standIn = (data: unknown) => data !== null && typeof data === "object" && "label" in data;
+  return {
+    ...actual,
+    sha256Hex: (data: Parameters<typeof actual.sha256Hex>[0]) =>
+      actual.sha256Hex(standIn(data) ? new TextEncoder().encode(JSON.stringify(data)) : data),
+  };
+});
+
 const zero = { t: 0, d: "test" };
 
 async function putNote(noteId: string, locked: boolean) {
@@ -537,6 +549,10 @@ describe("flushUploads", () => {
       vi.unstubAllGlobals();
     }
     expect(server.callsTo("attachments:reserve")).toHaveLength(2);
+    // Each with the hash of what it sends: the server takes the file only from whoever said so.
+    for (const call of server.callsTo("attachments:reserve")) {
+      expect(call.args).toMatchObject({ sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    }
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     const row = (await db().pendingUploads.get(id))!;
     expect(row.storageId).toBe("stored-2");

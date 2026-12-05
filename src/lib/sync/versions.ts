@@ -4,7 +4,7 @@ import type { ConvexReactClient } from "convex/react";
 import * as Y from "yjs";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
-import { toArrayBuffer } from "@/lib/bytes";
+import { sha256Hex, toArrayBuffer } from "@/lib/bytes";
 import { ctx } from "@/lib/crypto/context";
 import { open, seal } from "@/lib/crypto/primitives";
 import { vault } from "@/lib/crypto/vault";
@@ -49,11 +49,14 @@ async function keep(
     body = sealed.ct;
     iv = sealed.iv;
   }
-  const uploadUrl = await client.mutation(api.notes.snapshotUploadUrl, {});
+  const sent = toArrayBuffer(body);
+  const uploadUrl = await client.mutation(api.notes.snapshotUploadUrl, {
+    sha256: await sha256Hex(sent),
+  });
   const response = await fetch(uploadUrl, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
-    body: toArrayBuffer(body),
+    body: sent,
   });
   if (!response.ok) return false;
   const { storageId } = (await response.json()) as { storageId: Id<"_storage"> };

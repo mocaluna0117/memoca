@@ -10,6 +10,18 @@ import { SyncEngine } from "@/lib/sync/engine";
 import { enqueue } from "@/lib/sync/outbox";
 import type { Note } from "@/lib/types";
 import { fakeConvex } from "./helpers/fake-convex";
+
+// The stand-in files these tests use have no bytes: hashed by what they are
+// instead (lib/bytes sha256Hex), as the server is told before an upload.
+vi.mock("@/lib/bytes", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/bytes")>();
+  const standIn = (data: unknown) => data !== null && typeof data === "object" && "label" in data;
+  return {
+    ...actual,
+    sha256Hex: (data: Parameters<typeof actual.sha256Hex>[0]) =>
+      actual.sha256Hex(standIn(data) ? new TextEncoder().encode(JSON.stringify(data)) : data),
+  };
+});
 import { zero } from "./helpers/seed";
 
 const WAIT = { timeout: 10_000 };

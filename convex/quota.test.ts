@@ -4,6 +4,7 @@ import { describe, expect, test } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
+import { uploadAs } from "../tests/helpers/convex-upload";
 
 const modules = import.meta.glob("./**/*.ts");
 process.env.CONVEX_SITE_URL = "https://convex.test";
@@ -55,8 +56,8 @@ async function signedIn(t: T, usedBytes = 0) {
 }
 
 /** A file of `size` bytes, uploaded as a device uploads one. */
-const upload = (t: T, size: number) =>
-  t.run(async (ctx) => ctx.storage.store(new Blob([new Uint8Array(size)])));
+const upload = (as: Parameters<typeof uploadAs>[0], size: number) =>
+  uploadAs(as, new Uint8Array(size));
 
 const fileCount = (t: T) =>
   t.run(async (ctx) => (await ctx.db.system.query("_storage").collect()).length);
@@ -68,7 +69,7 @@ describe("a snapshot put in place of a note's body", () => {
   test("past the quota and its overdraft is refused, and its upload let go of", async () => {
     const t = setup();
     const { as, userId } = await signedIn(t);
-    const storageId = await upload(t, MB + OVERDRAFT + 1);
+    const storageId = await upload(as, MB + OVERDRAFT + 1);
     const result = await as.mutation(api.notes.compact, {
       noteId: "n1",
       keyEpoch: 0,
@@ -84,7 +85,7 @@ describe("a snapshot put in place of a note's body", () => {
   test("within the overdraft is taken, so a note at the edge of its quota still compacts", async () => {
     const t = setup();
     const { as, userId } = await signedIn(t, MB);
-    const storageId = await upload(t, 1000);
+    const storageId = await upload(as, 1000);
     const result = await as.mutation(api.notes.compact, {
       noteId: "n1",
       keyEpoch: 0,
@@ -101,7 +102,7 @@ describe("a lock", () => {
   test("whose sealed snapshot is past the quota is refused before anything changes", async () => {
     const t = setup();
     const { as } = await signedIn(t);
-    const storageId = await upload(t, MB + OVERDRAFT + 1);
+    const storageId = await upload(as, MB + OVERDRAFT + 1);
     const result = await as.mutation(api.vault.lockNote, {
       noteId: "n1",
       keyEpoch: 1,
@@ -127,7 +128,7 @@ describe("a version", () => {
   test("far larger than its note is not kept, and its upload is let go of", async () => {
     const t = setup();
     const { as } = await signedIn(t);
-    const storageId = await upload(t, 256 * 1024 + 1);
+    const storageId = await upload(as, 256 * 1024 + 1);
     const result = await as.mutation(api.versions.save, { noteId: "n1", keyEpoch: 0, storageId });
     expect(result).toEqual({ status: "rejected", reason: "tooLarge" });
     expect(await fileCount(t)).toBe(0);
@@ -136,7 +137,7 @@ describe("a version", () => {
   test("about the note's size is kept", async () => {
     const t = setup();
     const { as } = await signedIn(t);
-    const storageId = await upload(t, 1000);
+    const storageId = await upload(as, 1000);
     expect(await as.mutation(api.versions.save, { noteId: "n1", keyEpoch: 0, storageId })).toEqual({
       status: "ok",
     });

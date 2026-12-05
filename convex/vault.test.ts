@@ -4,6 +4,7 @@ import { describe, expect, test } from "vitest";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import schema from "./schema";
+import { uploadAs } from "../tests/helpers/convex-upload";
 
 /**
  * convex-test needs to find every function module itself, which its bundler
@@ -513,6 +514,7 @@ describe("note locks", () => {
       height: null,
       locked: false,
       category: "image",
+      sha256: "0".repeat(64),
     });
     expect((await as.mutation(api.vault.lockNote, lockArgs("with-file"))).reason).toBe(
       "uploadPending",
@@ -578,7 +580,7 @@ describe("note locks", () => {
     const as = t.withIdentity({ subject: AUTH_A });
     await pushNote(as, "locked");
     expect(await as.mutation(api.vault.lockNote, lockArgs("locked"))).toEqual({ status: "ok" });
-    const stored = (text: string) => t.run((ctx) => ctx.storage.store(new Blob([text])));
+    const stored = (text: string) => uploadAs(as, text);
     const left = (id: Id<"_storage">) => t.run(async (ctx) => (await ctx.storage.get(id)) !== null);
 
     // An unlock's uploads are the note decrypted: refused ("behind"), they go.
@@ -623,12 +625,11 @@ describe("note locks", () => {
     const as = t.withIdentity({ subject: AUTH_A });
     await pushNote(as, "locked");
     await as.mutation(api.vault.lockNote, lockArgs("locked"));
-    const stray = await t.run((ctx) => ctx.storage.store(new Blob(["decrypted, never sent on"])));
-    const kept = await t.run(async (ctx) => {
-      const id = await ctx.storage.store(new Blob(["held"]));
+    const stray = await uploadAs(as, "decrypted, never sent on");
+    const kept = await uploadAs(as, "held");
+    await t.run(async (ctx) => {
       const snapshot = await ctx.db.query("noteSnapshots").first();
-      await ctx.db.patch(snapshot!._id, { storageId: id });
-      return id;
+      await ctx.db.patch(snapshot!._id, { storageId: kept });
     });
     await as.mutation(api.notes.discardUploads, { storageIds: [stray, kept] });
     const left = await t.run(async (ctx) => [(await ctx.storage.get(stray)) !== null, (await ctx.storage.get(kept)) !== null]);
@@ -794,14 +795,14 @@ describe("sizes counted against the quota", () => {
     });
   }
 
-  const upload = (t: ReturnType<typeof setup>, size: number) =>
-    t.run(async (ctx) => ctx.storage.store(new Blob([new Uint8Array(size)])));
+  const upload = (as: Parameters<typeof uploadAs>[0], size: number) =>
+    uploadAs(as, new Uint8Array(size));
 
   test("are the stored ones, whatever size a lock declares", async () => {
     const { t, as, userId } = await withNote("n1");
     await storedFile(t, userId, "n1");
-    const snapshotId = await upload(t, 300);
-    const fileId = await upload(t, 40);
+    const snapshotId = await upload(as, 300);
+    const fileId = await upload(as, 40);
 
     const result = await as.mutation(api.vault.lockNote, {
       noteId: "n1",
@@ -868,7 +869,7 @@ describe("sizes counted against the quota", () => {
       ],
     });
     const theirs = await storedFile(t, userId, "other");
-    const replacement = await upload(t, 40);
+    const replacement = await upload(as, 40);
 
     await as.mutation(api.vault.lockNote, {
       noteId: "n1",

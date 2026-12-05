@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { VERSION_GAP_MS, VERSION_KEEP_MS, versionsToDrop } from "./lib/versions";
 import schema from "./schema";
+import { uploadAs } from "../tests/helpers/convex-upload";
 
 const modules = import.meta.glob("./**/*.ts");
 process.env.CONVEX_SITE_URL = "https://convex.test";
@@ -53,8 +54,7 @@ async function signedIn(t: T, authId = "authuser_a") {
 }
 
 /** A version's state, uploaded as a device uploads it. */
-const upload = (t: T, text = "版") =>
-  t.run(async (ctx) => ctx.storage.store(new Blob([new TextEncoder().encode(text)])));
+const upload = (as: Parameters<typeof uploadAs>[0], text = "版") => uploadAs(as, text);
 
 const files = (t: T) =>
   t.run(async (ctx) => (await ctx.db.system.query("_storage").collect()).length);
@@ -69,7 +69,7 @@ describe("a note's versions", () => {
         as.mutation(api.versions.save, {
           noteId: "n1",
           keyEpoch: 0,
-          storageId: await upload(t),
+          storageId: await upload(as),
           ...(beforeRestore ? { beforeRestore } : {}),
         });
 
@@ -96,7 +96,7 @@ describe("a note's versions", () => {
   test("are another account's to read only, and the note's own", async () => {
     const t = setup();
     const as = await signedIn(t);
-    await as.mutation(api.versions.save, { noteId: "n1", keyEpoch: 0, storageId: await upload(t) });
+    await as.mutation(api.versions.save, { noteId: "n1", keyEpoch: 0, storageId: await upload(as) });
     const [version] = await as.query(api.versions.list, { noteId: "n1" });
     const other = await signedIn(t, "authuser_b");
     expect(await other.query(api.versions.get, { versionId: version!.versionId })).toBeNull();
@@ -106,7 +106,7 @@ describe("a note's versions", () => {
   test("go with the note when it is purged, and their files with them", async () => {
     const t = setup();
     const as = await signedIn(t);
-    await as.mutation(api.versions.save, { noteId: "n1", keyEpoch: 0, storageId: await upload(t) });
+    await as.mutation(api.versions.save, { noteId: "n1", keyEpoch: 0, storageId: await upload(as) });
     await t.run(async (ctx) => {
       const note = await ctx.db.query("notes").first();
       await ctx.db.patch(note!._id, { deletedAt: Date.now() });
@@ -152,7 +152,7 @@ describe("a note's versions", () => {
       await as.mutation(api.versions.save, {
         noteId: "n1",
         keyEpoch: 0,
-        storageId: await upload(t),
+        storageId: await upload(as),
       });
       vi.advanceTimersByTime(VERSION_KEEP_MS + DAY);
       await t.mutation(internal.versions.expire, {});
@@ -171,7 +171,7 @@ describe("a note's versions", () => {
       await as.mutation(api.versions.save, {
         noteId: "n1",
         keyEpoch: 0,
-        storageId: await upload(t),
+        storageId: await upload(as),
       });
       vi.advanceTimersByTime(7 * DAY);
       await t.mutation(internal.attachments.reconcileStorage, {});
@@ -188,7 +188,7 @@ describe("a note's versions", () => {
       const note = await ctx.db.query("notes").first();
       await ctx.db.patch(note!._id, { locked: true });
     });
-    const storageId = await upload(t);
+    const storageId = await upload(as);
     expect(await as.mutation(api.versions.save, { noteId: "n1", keyEpoch: 0, storageId })).toEqual({
       status: "rejected",
       reason: "plaintextIntoLockedNote",

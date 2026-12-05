@@ -356,12 +356,13 @@ type Swap = {
  */
 async function measured<S extends Snapshot | null>(
   ctx: MutationCtx,
+  userId: Id<"users">,
   snapshot: S,
   swaps: Swap[],
 ): Promise<{ snapshot: S; swaps: Swap[] } | "missingUpload"> {
   let sized = snapshot;
   if (snapshot?.storageId) {
-    const size = await uploadedSize(ctx, snapshot.storageId);
+    const size = await uploadedSize(ctx, userId, snapshot.storageId);
     if (size === null) return "missingUpload";
     sized = { ...snapshot, size };
   } else if (snapshot?.payload) {
@@ -369,7 +370,7 @@ async function measured<S extends Snapshot | null>(
   }
   const sizedSwaps: Swap[] = [];
   for (const swap of swaps) {
-    const bytes = await uploadedSize(ctx, swap.storageId);
+    const bytes = await uploadedSize(ctx, userId, swap.storageId);
     if (bytes === null) return "missingUpload";
     sizedSwaps.push({ ...swap, bytes });
   }
@@ -479,7 +480,7 @@ export const lockNote = mutation({
     // Refused, it lets go of what was uploaded for it: an unlock's are the
     // note's body and files in plaintext, not to stay while the note is locked.
     const refuse = async (reason: string) => {
-      await dropUploads(ctx, [args.snapshot.storageId, ...args.attachments.map((a) => a.storageId)]);
+      await dropUploads(ctx, user._id, [args.snapshot.storageId, ...args.attachments.map((a) => a.storageId)]);
       return { status: "rejected" as const, reason };
     };
     await spend(ctx, "noteBytes", user._id, args.snapshot.payload?.byteLength ?? 0);
@@ -511,7 +512,7 @@ export const lockNote = mutation({
       Date.now(),
     );
     if (leftover) return refuse(leftover);
-    const sized = await measured(ctx, args.snapshot, args.attachments);
+    const sized = await measured(ctx, user._id, args.snapshot, args.attachments);
     if (sized === "missingUpload") return refuse(sized);
     const growth = await swapGrowth(ctx, user._id, args.noteId, sized.swaps);
     if (exceedsQuota(user, sized.snapshot.size - note.bodyBytes + growth)) {
@@ -580,7 +581,7 @@ export const unlockNote = mutation({
     // Refused, it lets go of what was uploaded for it: an unlock's are the
     // note's body and files in plaintext, not to stay while the note is locked.
     const refuse = async (reason: string) => {
-      await dropUploads(ctx, [args.snapshot.storageId, ...args.attachments.map((a) => a.storageId)]);
+      await dropUploads(ctx, user._id, [args.snapshot.storageId, ...args.attachments.map((a) => a.storageId)]);
       return { status: "rejected" as const, reason };
     };
     await spend(ctx, "noteBytes", user._id, args.snapshot.payload?.byteLength ?? 0);
@@ -599,7 +600,7 @@ export const unlockNote = mutation({
     if (isNewer(note.ts.title, args.ts)) return refuse("titleChanged");
     if (args.snapshot.iv) return refuse("unexpectedIv");
     if (await tooManyUpdates(ctx, user._id, args.noteId)) return refuse("compactFirst");
-    const sized = await measured(ctx, args.snapshot, args.attachments);
+    const sized = await measured(ctx, user._id, args.snapshot, args.attachments);
     if (sized === "missingUpload") return refuse(sized);
     const growth = await swapGrowth(ctx, user._id, args.noteId, sized.swaps);
     if (exceedsQuota(user, sized.snapshot.size - note.bodyBytes + growth)) {
@@ -736,6 +737,7 @@ export const lockAttachments = mutation({
     );
     const sized = await measured(
       ctx,
+      user._id,
       null,
       args.attachments.filter((a) => own.has(a.attachmentId)),
     );

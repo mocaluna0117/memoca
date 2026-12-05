@@ -45,7 +45,7 @@ export const save = mutation({
     const user = await requireUser(ctx);
     // An upload not taken is let go of at once, unless something else has it.
     const refuse = async (reason: string) => {
-      if ((await uploadedSize(ctx, args.storageId)) !== null)
+      if ((await uploadedSize(ctx, user._id, args.storageId)) !== null)
         await ctx.storage.delete(args.storageId);
       return { status: "rejected" as const, reason };
     };
@@ -63,7 +63,7 @@ export const save = mutation({
     if (!args.beforeRestore && versions[0] && now - versions[0].createdAt < VERSION_GAP_MS) {
       return refuse("tooSoon");
     }
-    const size = await uploadedSize(ctx, args.storageId);
+    const size = await uploadedSize(ctx, user._id, args.storageId);
     if (size === null) return refuse("missingUpload");
     if (size > maxVersionBytes(note)) return refuse("tooLarge");
 

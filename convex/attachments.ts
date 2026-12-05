@@ -13,7 +13,7 @@ import {
 import { sealedV } from "./lib/ops";
 import { allNotesReported, isInUse, settleUse, unusedSince } from "./lib/refs";
 import { openSeq } from "./lib/seq";
-import { fileTombstone } from "./lib/files";
+import { CLAIMS_REAPED, claimUpload, fileTombstone, reapClaims } from "./lib/files";
 import { withinLimits } from "./lib/limits";
 import { spend } from "./lib/rateLimits";
 import { getConfig, requireUser } from "./lib/user";
@@ -42,6 +42,12 @@ export const reserve = mutation({
     metaSealed: v.optional(sealedV),
     /** Declared type used for the size check when the real one is encrypted. */
     category: v.union(v.literal("image"), v.literal("video"), v.literal("other")),
+    /**
+     * The SHA-256 (hex) of the very bytes about to be uploaded: what makes
+     * the upload this account's (lib/files claimUpload). Older clients send
+     * none and are told to load the page again, their file kept.
+     */
+    sha256: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
@@ -136,6 +142,7 @@ export const reserve = mutation({
     // Only for an upload URL given: refused, the reservation above is not
     // kept either, and the file waits on the device for the next round.
     await spend(ctx, "uploads", user._id);
+    await claimUpload(ctx, user._id, args.sha256);
 
     return {
       status: "ok" as const,
@@ -231,7 +238,7 @@ export const markReplaced = mutation({
   },
 });
 
-/** Releases quota held by uploads that never completed. Runs hourly. */
+/** Releases quota held by uploads that never completed, and lets go of words of uploads past their time. Runs hourly. */
 export const reapReservations = internalMutation({
   args: {},
   handler: async (ctx) => {
@@ -259,7 +266,12 @@ export const reapReservations = internalMutation({
         });
       }
     }
-    return { released: stale.length };
+    // Words of uploads past their time, a run more if there are more.
+    const reaped = await reapClaims(ctx);
+    if (reaped === CLAIMS_REAPED) {
+      await ctx.scheduler.runAfter(0, internal.attachments.reapReservations, {});
+    }
+    return { released: stale.length, claimsReaped: reaped };
   },
 });
 

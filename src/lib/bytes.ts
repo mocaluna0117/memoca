@@ -14,6 +14,18 @@ export function toBytes(buffer: ArrayBuffer | Uint8Array): Uint8Array {
   return buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
 }
 
+/** The SHA-256 of some bytes, as lowercase hex. */
+export async function sha256Hex(data: ArrayBuffer | Uint8Array | Blob): Promise<string> {
+  const buffer =
+    data instanceof Blob
+      ? await data.arrayBuffer()
+      : data instanceof Uint8Array
+        ? toArrayBuffer(data)
+        : data;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buffer));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export function concatBytes(chunks: Uint8Array[]): Uint8Array {
   const total = chunks.reduce((n, c) => n + c.byteLength, 0);
   const out = new Uint8Array(total);

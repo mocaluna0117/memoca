@@ -9,7 +9,7 @@ import {
   query,
 } from "./_generated/server";
 import { PULL_BYTE_BUDGET, SNAPSHOT_INLINE_LIMIT } from "./lib/constants";
-import { type WriteOutcome, dropUploads, uploadedSize } from "./lib/files";
+import { type WriteOutcome, claimUpload, dropUploads, uploadedSize } from "./lib/files";
 import { withinLimits } from "./lib/limits";
 import { exceedsQuota } from "./lib/quota";
 import { openSeq } from "./lib/seq";
@@ -132,10 +132,14 @@ export const getBodies = query({
 
 /** Upload target for a snapshot too large to inline in a document. */
 export const snapshotUploadUrl = mutation({
-  args: {},
-  handler: async (ctx) => {
+  args: {
+    /** The SHA-256 (hex) of the bytes about to be uploaded (lib/files claimUpload). */
+    sha256: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
     const user = await requireUser(ctx);
     await spend(ctx, "uploads", user._id);
+    await claimUpload(ctx, user._id, args.sha256);
     return await ctx.storage.generateUploadUrl();
   },
 });
@@ -149,8 +153,8 @@ export const snapshotUploadUrl = mutation({
 export const discardUploads = mutation({
   args: { storageIds: v.array(v.id("_storage")) },
   handler: async (ctx, { storageIds }) => {
-    await requireUser(ctx);
-    await dropUploads(ctx, storageIds);
+    const user = await requireUser(ctx);
+    await dropUploads(ctx, user._id, storageIds);
     return null;
   },
 });
@@ -184,7 +188,7 @@ export const compact = mutation({
     // Refused, it lets go of the snapshot uploaded for it: one made before a
     // lock elsewhere is the note in plaintext, not to stay once it is locked.
     const refuse = async (reason: string) => {
-      await dropUploads(ctx, [args.storageId]);
+      await dropUploads(ctx, user._id, [args.storageId]);
       return { status: "rejected" as const, reason };
     };
     await spend(ctx, "noteBytes", user._id, args.payload?.byteLength ?? 0);
@@ -200,7 +204,7 @@ export const compact = mutation({
     }
     // The size counted against the quota is the snapshot's own, not the one given.
     const size = args.storageId
-      ? await uploadedSize(ctx, args.storageId)
+      ? await uploadedSize(ctx, user._id, args.storageId)
       : (args.payload?.byteLength ?? null);
     if (size === null) return refuse("missingUpload");
     if (exceedsQuota(user, size - note.bodyBytes)) return refuse("quotaExceeded");

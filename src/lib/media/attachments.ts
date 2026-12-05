@@ -3,7 +3,7 @@
 import type { ConvexReactClient } from "convex/react";
 import { uuidv7 } from "uuidv7";
 import { api } from "@convex/_generated/api";
-import { toArrayBuffer } from "@/lib/bytes";
+import { sha256Hex, toArrayBuffer } from "@/lib/bytes";
 import { ctx } from "@/lib/crypto/context";
 import { open, seal } from "@/lib/crypto/primitives";
 import { VaultLockedError, vault } from "@/lib/crypto/vault";
@@ -436,6 +436,9 @@ export async function flushUploads(client: ConvexReactClient): Promise<void> {
         ...(wrappedKey ? { wrappedKey } : {}),
         ...(contentIv ? { contentIv } : {}),
         ...(metaSealed ? { metaSealed } : {}),
+        // Of the very blob sent below: the server takes the file only from
+        // the account that said it would upload it (convex/lib/files).
+        sha256: await sha256Hex(body),
       });
 
       if (reservation.status === "already") {
