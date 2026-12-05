@@ -40,6 +40,8 @@ export const META = {
    * of, as someone here said so (vault/plain-consent.ts): never synced.
    */
   plainConsent: "plainConsent",
+  /** Which vault key this device has opened, for the account (vault/key-id.ts). */
+  vaultKeyId: "vaultKeyId",
   /** The note the last copy, cut or drag here was made in, and when (vault/plain-consent.ts). */
   plainCarried: "plainCarried",
   /** Locked notes this device has sealed again for the server, by key epoch (reconcile.ts). */

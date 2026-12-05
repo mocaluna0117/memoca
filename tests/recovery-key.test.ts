@@ -1,4 +1,5 @@
-import { describe, expect, test } from "vitest";
+import "fake-indexeddb/auto";
+import { beforeEach, describe, expect, test } from "vitest";
 import { toBase32 } from "@/lib/bytes";
 import { randomBytes } from "@/lib/crypto/primitives";
 import {
@@ -20,6 +21,12 @@ import {
   wrapForPasskey,
 } from "@/lib/crypto/vault";
 import { FAST_ARGON } from "./helpers/seed";
+import { resetLocalData } from "@/lib/db";
+
+// Each test a device of its own: no vault key remembered from the last (vault/key-id.ts).
+beforeEach(async () => {
+  await resetLocalData();
+});
 
 const fullWidth = (text: string) =>
   text.replace(/[A-Za-z0-9-]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));

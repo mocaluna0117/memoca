@@ -98,6 +98,40 @@ export type ArgonParams = { m: number; t: number; p: number };
  */
 export const DEFAULT_ARGON: ArgonParams = { m: 65536, t: 3, p: 1 };
 
+/**
+ * The Argon2 settings a password is taken with, at the least and at the
+ * most. At the least, those every vault has been made with (DEFAULT_ARGON):
+ * a vault's record comes from the server, and one swapped for settings far
+ * cheaper to guess against is refused, not computed. At the most, what a
+ * device can still work out. Lowered by the unit tests' setup only.
+ */
+export const ARGON_LIMITS = { minM: 65536, minT: 3, maxM: 1_048_576, maxT: 16, maxP: 4 };
+
+/** Argon2 settings outside {@link ARGON_LIMITS}. */
+export class ArgonParamsError extends Error {
+  constructor() {
+    super("vault password settings out of range");
+    this.name = "ArgonParamsError";
+  }
+}
+
+/** Throws {@link ArgonParamsError} for settings outside {@link ARGON_LIMITS}. */
+export function checkArgon(params: ArgonParams): void {
+  const whole = (n: unknown) => typeof n === "number" && Number.isInteger(n);
+  const { minM, minT, maxM, maxT, maxP } = ARGON_LIMITS;
+  const ok =
+    whole(params?.m) &&
+    whole(params?.t) &&
+    whole(params?.p) &&
+    params.m >= minM &&
+    params.m <= maxM &&
+    params.t >= minT &&
+    params.t <= maxT &&
+    params.p >= 1 &&
+    params.p <= maxP;
+  if (!ok) throw new ArgonParamsError();
+}
+
 const ARGON_WORKER = `/argon/${argonAsset.version}/argon-worker.js`;
 /** How long the worker has to answer before the page works the key out itself (see argonInWorker). */
 const WORKER_WITHIN_MS = 15_000;
@@ -151,6 +185,7 @@ export async function argonKey(
   salt: Uint8Array,
   params: ArgonParams,
 ): Promise<CryptoKey> {
+  checkArgon(params);
   // Off the page's thread where it can be: on it, the page froze for the
   // second or two it takes, the spinner said to be working with it.
   const raw =

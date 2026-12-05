@@ -328,6 +328,8 @@ export type PreparedVault = {
   };
   /** Shown once, never stored. Losing every factor means losing the data. */
   recoveryKey: Uint8Array;
+  /** What the key is known by on this device once it is the account's (vault/key-id.ts). */
+  keyId: string;
   /**
    * Starts using the new key in this session. Call it only once the server
    * has stored `record`: a key the server never saw opens nothing after a
@@ -376,6 +378,8 @@ export async function prepareVault(
 
   let key: CryptoKey | null = await importAesKey(vaultRaw);
   let rawCopy: Uint8Array | null = opts.keepRaw ? vaultRaw.slice() : null;
+  const { vaultKeyIdOf } = await import("@/lib/vault/key-id");
+  const keyId = await vaultKeyIdOf(vaultRaw);
   wipe(vaultRaw);
 
   return {
@@ -390,6 +394,7 @@ export async function prepareVault(
       },
     },
     recoveryKey,
+    keyId,
     adopt() {
       if (!key) throw new Error("This vault key was already used or thrown away.");
       vault.adopt(key);
@@ -465,6 +470,9 @@ export async function setUpVault(
     return { status: "already" };
   }
   prepared.adopt();
+  // The account's key from now on, on this device (see trustVaultKey).
+  const { rememberVaultKeyId } = await import("@/lib/vault/key-id");
+  await rememberVaultKeyId(prepared.keyId).catch(() => undefined);
   return {
     status: "ok",
     recoveryKey: prepared.recoveryKey,
@@ -479,8 +487,14 @@ async function adoptFrom(
   method: "password" | "recovery" | "passkey" | "device",
 ) {
   const raw = await open(kek, toBytes(wrapped.ct), toBytes(wrapped.iv), ctx.vaultWrap(method));
-  vault.adopt(await importAesKey(raw));
-  wipe(raw);
+  try {
+    // Not a key other than the one this device opened before (key-id.ts).
+    const { trustVaultKey } = await import("@/lib/vault/key-id");
+    await trustVaultKey(raw);
+    vault.adopt(await importAesKey(raw));
+  } finally {
+    wipe(raw);
+  }
 }
 
 export async function unlockWithPassword(record: VaultRecord, password: string): Promise<void> {
@@ -537,11 +551,13 @@ export async function rewrapWithPassword(
   params: ArgonParams = DEFAULT_ARGON,
 ): Promise<{ argon: ArgonParams; saltPw: ArrayBuffer; pwWrap: Sealed }> {
   const currentKek = await argonKey(currentPassword, toBytes(record.saltPw), record.argon);
-  const raw = await open(
-    currentKek,
-    toBytes(record.pwWrap.ct),
-    toBytes(record.pwWrap.iv),
-    ctx.vaultWrap("password"),
+  const raw = await trusted(
+    await open(
+      currentKek,
+      toBytes(record.pwWrap.ct),
+      toBytes(record.pwWrap.iv),
+      ctx.vaultWrap("password"),
+    ),
   );
   const saltPw = randomBytes(16);
   const nextKek = await argonKey(nextPassword, saltPw, params);
@@ -580,6 +596,25 @@ export async function extractVaultRaw(
   record: VaultRecord,
   factor: { password: string } | { recoveryKey: Uint8Array },
 ): Promise<Uint8Array> {
+  return trusted(await openRecordRaw(record, factor));
+}
+
+/** A raw vault key, once it is the one this device opened before (key-id.ts). */
+async function trusted(raw: Uint8Array): Promise<Uint8Array> {
+  try {
+    const { trustVaultKey } = await import("@/lib/vault/key-id");
+    await trustVaultKey(raw);
+    return raw;
+  } catch (cause) {
+    wipe(raw);
+    throw cause;
+  }
+}
+
+async function openRecordRaw(
+  record: VaultRecord,
+  factor: { password: string } | { recoveryKey: Uint8Array },
+): Promise<Uint8Array> {
   if ("password" in factor) {
     const kek = await argonKey(factor.password, toBytes(record.saltPw), record.argon);
     return open(
@@ -614,7 +649,7 @@ export async function openVaultRaw(
   if ("prf" in factor) {
     const { entry, output } = factor.prf;
     const kek = await hkdfKey(output, toBytes(entry.hkdfSalt), HKDF_INFO.passkey);
-    return open(kek, toBytes(entry.ct), toBytes(entry.iv), ctx.vaultWrap("passkey"));
+    return trusted(await open(kek, toBytes(entry.ct), toBytes(entry.iv), ctx.vaultWrap("passkey")));
   }
   return extractVaultRaw(record, factor);
 }

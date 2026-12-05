@@ -85,6 +85,21 @@ import {
 
 const MIN_PASSWORD = 8;
 
+/**
+ * Why a vault's record was refused before any password was tried against it,
+ * said as such: not a wrong password. Null for anything else.
+ */
+function refusedRecord(cause: unknown): string | null {
+  const name = (cause as { name?: string } | null)?.name;
+  if (name === "VaultKeyChangedError") {
+    return "この端末で前に開いた金庫と鍵が違うため、開きませんでした。心当たりがなければ、パスワードを変えずにお問い合わせください。";
+  }
+  if (name === "ArgonParamsError") {
+    return "金庫の設定がいつもと違うため、開きませんでした。心当たりがなければ、パスワードを変えずにお問い合わせください。";
+  }
+  return null;
+}
+
 /** How long the prompt waits for the vault record before calling it offline. */
 const LOADING_GRACE_MS = 10_000;
 
@@ -490,8 +505,8 @@ function VaultPrompt({ request }: { request: VaultRequest }) {
       }
       try {
         await unlockWithPassword(record, password);
-      } catch {
-        setError(t.vault.wrongPassword);
+      } catch (cause) {
+        setError(refusedRecord(cause) ?? t.vault.wrongPassword);
         return;
       }
       if (await deviceOfferDue()) {
@@ -519,8 +534,8 @@ function VaultPrompt({ request }: { request: VaultRequest }) {
       }
       try {
         await unlockWithRecoveryKey(record, parsed.key);
-      } catch {
-        setError("このリカバリーキーでは開けません。");
+      } catch (cause) {
+        setError(refusedRecord(cause) ?? "このリカバリーキーでは開けません。");
         return;
       }
       recoveredKey.current = parsed.key;

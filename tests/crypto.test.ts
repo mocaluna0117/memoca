@@ -1,4 +1,5 @@
-import { describe, expect, test } from "vitest";
+import "fake-indexeddb/auto";
+import { beforeEach, describe, expect, test } from "vitest";
 import { toBytes } from "@/lib/bytes";
 import { ctx } from "@/lib/crypto/context";
 import {
@@ -18,6 +19,12 @@ import {
   unlockWithRecoveryKey,
   vault,
 } from "@/lib/crypto/vault";
+import { resetLocalData } from "@/lib/db";
+
+// Each test a device of its own: no vault key remembered from the last (vault/key-id.ts).
+beforeEach(async () => {
+  await resetLocalData();
+});
 
 /** Argon2id at production settings is too slow for a test suite. */
 const FAST_ARGON = { m: 1024, t: 1, p: 1 };
