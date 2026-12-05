@@ -327,3 +327,99 @@ describe("emptying a folder with many notes", () => {
     }
   });
 });
+
+describe("emptying a large or tangled folder", () => {
+  const trashFolder = (folderId: string) => ({
+    kind: "folder" as const,
+    opId: `tr-${folderId}`,
+    folderId,
+    trash: { deletedAt: 3000, ts: stamp(3000) },
+  });
+  const scheduled = (t: ReturnType<typeof setup>) =>
+    t.run(async (ctx) =>
+      (await ctx.db.system.query("_scheduled_functions").collect()).filter(
+        (job) => job.state.kind === "pending",
+      ),
+    );
+
+  test("with more folders right under it than one round reads, goes a part at a time to the end", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      const as = await signedIn(t);
+      const children = Array.from({ length: 600 }, (_, i) => folderOp(`c${i}`, `child-${i}`, "root"));
+      await as.mutation(api.sync.push, {
+        deviceId: "device-1",
+        ops: [folderOp("r", "root"), ...children.slice(0, 300)],
+      });
+      await as.mutation(api.sync.push, { deviceId: "device-1", ops: children.slice(300) });
+      await as.mutation(api.sync.push, { deviceId: "device-1", ops: [trashFolder("root")] });
+
+      await as.mutation(api.trash.purge, { folderIds: ["root"], noteIds: [], trashedAt: { root: stamp(3000) } });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+      const folders = await t.run(async (ctx) => ctx.db.query("folders").collect());
+      // Before: nothing went, and the purge rescheduled itself for ever.
+      expect(folders.filter((f) => !f.purged)).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("made inside each other still goes, as it always has", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      const as = await signedIn(t);
+      await as.mutation(api.sync.push, {
+        deviceId: "device-1",
+        ops: [folderOp("a", "a", "b"), folderOp("b", "b", "a")],
+      });
+      await as.mutation(api.sync.push, { deviceId: "device-1", ops: [trashFolder("a")] });
+
+      await as.mutation(api.trash.purge, { folderIds: ["a"], noteIds: [], trashedAt: { a: stamp(3000) } });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+      const folders = await t.run(async (ctx) => ctx.db.query("folders").collect());
+      expect(folders.map((f) => f.purged)).toEqual([true, true]);
+      expect(await scheduled(t)).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("deeper than any round reaches stops, rather than going on for ever, and the daily run too", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      const as = await signedIn(t);
+      await as.mutation(api.sync.push, { deviceId: "device-1", ops: [folderOp("r", "level-0")] });
+      // Made directly, for speed: a chain of folders, each inside the one before.
+      await t.run(async (ctx) => {
+        const top = (await ctx.db.query("folders").first())!;
+        const { _id, _creationTime, ...row } = top;
+        void _id;
+        void _creationTime;
+        await ctx.db.patch(top._id, { deletedAt: 3000, ts: { ...top.ts, trash: stamp(3000) } });
+        for (let level = 1; level <= 2100; level += 1) {
+          await ctx.db.insert("folders", { ...row, folderId: `level-${level}`, parentId: `level-${level - 1}` });
+        }
+      });
+
+      await as.mutation(api.trash.purge, { folderIds: ["level-0"], noteIds: [], trashedAt: { "level-0": stamp(3000) } });
+      // Before: it rescheduled itself for ever, and this threw.
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await scheduled(t)).toHaveLength(0);
+
+      await t.run(async (ctx) => {
+        const top = await ctx.db.query("folders").filter((q) => q.eq(q.field("folderId"), "level-0")).unique();
+        await ctx.db.patch(top!._id, { deletedAt: 1 });
+      });
+      await t.mutation(internal.trash.purgeExpired, {});
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await scheduled(t)).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 60_000);
+});

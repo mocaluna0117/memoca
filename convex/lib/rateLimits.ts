@@ -37,6 +37,12 @@ export const LIMITS = {
    * simply not kept this time ("tooSoon"), never an error.
    */
   versions: { kind: "token bucket", rate: 60, period: HOUR, capacity: 20 },
+  /**
+   * Permanent deletes asked for (trash.purge): one per item deleted from the
+   * trash screen, or the whole trash at once, and each closed quick tab of a
+   * locked note. Each starts work that goes on after the call.
+   */
+  purges: { kind: "token bucket", rate: 600, period: HOUR, capacity: 100 },
 } satisfies Record<string, RateLimitConfig & { capacity: number }>;
 
 export type LimitName = keyof typeof LIMITS;
