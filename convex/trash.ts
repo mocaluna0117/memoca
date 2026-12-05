@@ -12,6 +12,7 @@ import { withinLimits } from "./lib/limits";
 import { spend } from "./lib/rateLimits";
 import { allNotesReported, dropNoteRefs, isInUse, settleUse } from "./lib/refs";
 import { type SeqWriter, openSeq } from "./lib/seq";
+import { deleteSnapshot } from "./lib/snapshots";
 import { requireUser } from "./lib/user";
 import { dropVersions } from "./versions";
 
@@ -46,10 +47,7 @@ async function purgeNote(
       q.eq("userId", note.userId).eq("noteId", note.noteId),
     )
     .unique();
-  if (snapshot) {
-    if (snapshot.storageId) await ctx.storage.delete(snapshot.storageId);
-    await ctx.db.delete(snapshot._id);
-  }
+  if (snapshot) await deleteSnapshot(ctx, snapshot);
   freed += note.bodyBytes;
   await dropVersions(ctx, note.userId, note.noteId);
 

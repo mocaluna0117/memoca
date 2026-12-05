@@ -31,6 +31,9 @@ import { getUser, requireUser } from "./lib/user";
  * the tables that were full, and rows beyond that are dropped and re-sent next
  * round.
  */
+/** Bytes of snapshots one pull reads for their headers, past which the page ends there. */
+const SNAPSHOTS_READ_BUDGET = 2 * 1024 * 1024;
+
 export const pull = query({
   args: {
     since: v.number(),
@@ -49,7 +52,8 @@ export const pull = query({
     // including before the auth token lands on a cold load.
     const user = await getUser(ctx);
     if (!user) return null;
-    const limit = Math.min(Math.max(args.limit ?? PULL_PAGE_LIMIT, 1), 500);
+    const asked = Number.isFinite(args.limit) ? args.limit! : PULL_PAGE_LIMIT;
+    const limit = Math.min(Math.max(Math.floor(asked), 1), 500);
     const since = Math.max(args.since, 0);
     const userId = user._id;
 
@@ -70,39 +74,50 @@ export const pull = query({
       .query("notes")
       .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))
       .take(limit);
-    const rawUpdateRows = await ctx.db
-      .query("noteUpdates")
-      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))
-      .take(limit);
-    const snapshotRows = await ctx.db
-      .query("noteSnapshots")
-      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))
-      .take(limit);
-    const attachmentRows = await ctx.db
-      .query("attachments")
-      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))
-      .take(limit);
-
+    // Updates and snapshots a row at a time, and no further than is sent:
+    // the updates past the byte budget, and the snapshots' bytes (sent as
+    // headers only), were read whole all the same, 15 MB a call to send a
+    // few kilobytes.
     // Yjs payloads are the only rows big enough to blow a response budget, so
     // they get a byte cap on top of the row cap. At least one always goes
     // through, otherwise an oversized update would wedge the cursor forever.
-    const updateRows: typeof rawUpdateRows = [];
+    const updateRows: Doc<"noteUpdates">[] = [];
     let spent = 0;
     let updatesTruncated = false;
-    for (const row of rawUpdateRows) {
+    for await (const row of ctx.db
+      .query("noteUpdates")
+      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))) {
       if (updateRows.length > 0 && spent + row.size > PULL_BYTE_BUDGET) {
         updatesTruncated = true;
         break;
       }
       updateRows.push(row);
       spent += row.size;
+      if (updateRows.length >= limit) break;
     }
+    const snapshotRows: Doc<"noteSnapshots">[] = [];
+    let snapshotBytes = 0;
+    let snapshotsFull = false;
+    for await (const row of ctx.db
+      .query("noteSnapshots")
+      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))) {
+      snapshotRows.push(row);
+      snapshotBytes += row.payload?.byteLength ?? 0;
+      if (snapshotRows.length >= limit || snapshotBytes >= SNAPSHOTS_READ_BUDGET) {
+        snapshotsFull = true;
+        break;
+      }
+    }
+    const attachmentRows = await ctx.db
+      .query("attachments")
+      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))
+      .take(limit);
 
     const pages: { rows: { seq: number }[]; full: boolean }[] = [
       { rows: folderRows, full: folderRows.length >= limit },
       { rows: noteRows, full: noteRows.length >= limit },
-      { rows: updateRows, full: updatesTruncated || rawUpdateRows.length >= limit },
-      { rows: snapshotRows, full: snapshotRows.length >= limit },
+      { rows: updateRows, full: updatesTruncated || updateRows.length >= limit },
+      { rows: snapshotRows, full: snapshotsFull },
       { rows: attachmentRows, full: attachmentRows.length >= limit },
     ];
 

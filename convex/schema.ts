@@ -276,7 +276,10 @@ export default defineSchema({
     noteId: v.string(),
     keyEpoch: v.number(),
     coversThroughSeq: v.number(),
-    /** Inline for small documents. */
+    /**
+     * Inline for small documents: in headers written before they were kept
+     * apart (noteSnapshotPayloads) only.
+     */
     payload: v.optional(v.bytes()),
     /** Used instead of `payload` when the snapshot approaches the 1 MiB doc limit. */
     storageId: v.optional(v.id("_storage")),
@@ -288,6 +291,18 @@ export default defineSchema({
     .index("by_user_seq", ["userId", "seq"])
     .index("by_user_note", ["userId", "noteId"])
     .index("by_storage", ["storageId"]),
+
+  /**
+   * A snapshot's bytes kept inline, apart from its header (lib/snapshots):
+   * read only to be sent, not by every pull that sends the header.
+   */
+  noteSnapshotPayloads: defineTable({
+    userId: v.id("users"),
+    snapshotId: v.id("noteSnapshots"),
+    payload: v.bytes(),
+  })
+    .index("by_snapshot", ["snapshotId"])
+    .index("by_user", ["userId"]),
 
   attachments: defineTable({
     userId: v.id("users"),

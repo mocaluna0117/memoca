@@ -13,6 +13,7 @@ import { type WriteOutcome, claimUpload, dropUploads, uploadedSize } from "./lib
 import { withinLimits } from "./lib/limits";
 import { exceedsQuota } from "./lib/quota";
 import { openSeq } from "./lib/seq";
+import { deleteSnapshot, insertSnapshot, snapshotPayload } from "./lib/snapshots";
 import { spend } from "./lib/rateLimits";
 import { requireUser } from "./lib/user";
 
@@ -74,7 +75,13 @@ export const getBodies = query({
       const note = await findNote(ctx, user._id, item.noteId);
       if (!note || note.purged) continue;
 
-      const snapRow = await findSnapshot(ctx, user._id, item.noteId);
+      // Read only when it is newer than what the device holds (the note's
+      // snapshotSeq is its coversThroughSeq): read whole, up to 900 KB kept
+      // inline, to send nothing, a call read 15 MB to send a kilobyte.
+      const snapRow =
+        note.snapshotSeq > item.haveThroughSeq
+          ? await findSnapshot(ctx, user._id, item.noteId)
+          : null;
       let snapshot = null;
       let from = item.haveThroughSeq;
 
@@ -84,7 +91,7 @@ export const getBodies = query({
           size: snapRow.size,
           // Large snapshots live in file storage and are fetched over HTTP so
           // they do not have to travel through a Convex query response.
-          payload: snapRow.payload,
+          payload: await snapshotPayload(ctx, snapRow),
           url: snapRow.storageId
             ? ((await ctx.storage.getUrl(snapRow.storageId)) ?? undefined)
             : undefined,
@@ -94,15 +101,18 @@ export const getBodies = query({
         budget -= snapRow.size;
       }
 
-      const updateRows = await ctx.db
+      // A row at a time, and no further than is sent: read 400 at once,
+      // those past the budget were read for nothing.
+      const updateRows = ctx.db
         .query("noteUpdates")
         .withIndex("by_note_seq", (q) =>
           q.eq("userId", user._id).eq("noteId", item.noteId).gt("seq", from),
-        )
-        .take(400);
+        );
 
       const updates: (typeof bodies)[number]["updates"] = [];
-      for (const row of updateRows) {
+      let read = 0;
+      for await (const row of updateRows) {
+        if (read++ >= 400) break;
         if (updates.length > 0 && budget - row.size < 0) {
           truncated = true;
           break;
@@ -215,12 +225,9 @@ export const compact = mutation({
     const now = Date.now();
 
     const previous = await findSnapshot(ctx, user._id, args.noteId);
-    if (previous) {
-      if (previous.storageId) await ctx.storage.delete(previous.storageId);
-      await ctx.db.delete(previous._id);
-    }
+    if (previous) await deleteSnapshot(ctx, previous);
 
-    await ctx.db.insert("noteSnapshots", {
+    await insertSnapshot(ctx, {
       userId: user._id,
       noteId: args.noteId,
       keyEpoch: args.keyEpoch,

@@ -257,6 +257,7 @@ export const purgeAccount = internalMutation({
       | Id<"attachmentRefs">
       | Id<"noteUpdates">
       | Id<"noteSnapshots">
+      | Id<"noteSnapshotPayloads">
       | Id<"noteVersions">
       | Id<"attachments">
       | Id<"notes">
@@ -280,6 +281,7 @@ export const purgeAccount = internalMutation({
     };
 
     await sweep(ctx.db.query("noteUpdates").withIndex("by_user_seq", (q) => q.eq("userId", userId)));
+    await sweep(ctx.db.query("noteSnapshotPayloads").withIndex("by_user", (q) => q.eq("userId", userId)));
     await sweep(
       ctx.db.query("noteSnapshots").withIndex("by_user_seq", (q) => q.eq("userId", userId)),
       async (row) => {

@@ -14,6 +14,7 @@ import { withinLimits } from "./lib/limits";
 import { sealedV, stampV } from "./lib/ops";
 import { exceedsQuota } from "./lib/quota";
 import { type SeqWriter, openSeq } from "./lib/seq";
+import { deleteSnapshot, insertSnapshot } from "./lib/snapshots";
 import { spend } from "./lib/rateLimits";
 import { getUser, requireUser } from "./lib/user";
 import { dropVersions } from "./versions";
@@ -293,12 +294,9 @@ async function replaceBody(
     .query("noteSnapshots")
     .withIndex("by_user_note", (q) => q.eq("userId", userId).eq("noteId", noteId))
     .unique();
-  if (previous) {
-    if (previous.storageId) await ctx.storage.delete(previous.storageId);
-    await ctx.db.delete(previous._id);
-  }
+  if (previous) await deleteSnapshot(ctx, previous);
 
-  await ctx.db.insert("noteSnapshots", {
+  await insertSnapshot(ctx, {
     userId,
     noteId,
     keyEpoch,
