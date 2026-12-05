@@ -943,6 +943,10 @@ describe("the quick note's tabs", () => {
     await settle();
     expect(await leftSoHere(tabId, quickKey(doc), savedTo)).toBe(true);
 
+    // Written here, and something from elsewhere before the pause is over:
+    // kept as it was written here, which the tab then is not.
+    await type("一つ目\n書き足し\nもう一行");
+    const writtenHere = quickKey(doc);
     // Written elsewhere, as a sync brings it in.
     const elsewhere = new Y.Doc();
     Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(doc));
@@ -960,6 +964,7 @@ describe("the quick note's tabs", () => {
     await settle();
     expect(extractText(doc)).toContain("ほかで書いた行");
     expect(await leftSoHere(tabId, quickKey(doc), savedTo)).toBe(false);
+    expect(await leftSoHere(tabId, writtenHere, savedTo)).toBe(true);
   });
 });
 

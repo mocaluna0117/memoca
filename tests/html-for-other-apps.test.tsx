@@ -33,6 +33,8 @@ describe("links and file addresses, in HTML copied out of a note", () => {
   test("the links a note may have, and its files, kept as they are", () => {
     const html =
       '<p><a href="https://example.com/a">a</a> <a href="mailto:a@example.com">m</a> <a href="tel:0312345678">t</a> <a href="/notes/1">r</a></p>' +
+      // A link to another note (lib/note-links).
+      '<p><a href="https://memoca-app.vercel.app/app?n=0190">買い物</a></p>' +
       '<img src="memoca://att/x"><img src="data:image/png;base64,AAAA"><video src="blob:https://memoca-app.vercel.app/1"></video>';
     expect(htmlForOtherApps(html)).toBe(html);
   });

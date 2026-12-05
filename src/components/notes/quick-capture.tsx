@@ -862,17 +862,21 @@ function Capture({
     // listening for those, Yjs writes each change out as one, every key.
     const body = bodyFragment(doc);
     // Written here: kept as it is left, with the note it was saved to then
-    // (lib/quick/written-here), a moment after the writing pauses.
+    // (lib/quick/written-here), a moment after the writing pauses. Taken as
+    // it is written: what comes from elsewhere meanwhile is not taken for it.
     let pending: ReturnType<typeof setTimeout> | null = null;
+    let written: { key: string; savedTo: string | null } | null = null;
     const remember = () => {
       pending = null;
-      void rememberWrittenHere(noteId, quickKey(doc), savedRef.current?.noteId ?? null).catch(
-        () => {},
-      );
+      if (!written) return;
+      const { key, savedTo } = written;
+      written = null;
+      void rememberWrittenHere(noteId, key, savedTo).catch(() => {});
     };
     const listener = (_events: unknown, transaction: Y.Transaction) => {
       onEdit();
       if (!transaction.local) return;
+      written = { key: quickKey(doc), savedTo: savedRef.current?.noteId ?? null };
       if (pending) clearTimeout(pending);
       pending = setTimeout(remember, REMEMBER_AFTER_MS);
     };
