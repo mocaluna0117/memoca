@@ -101,8 +101,12 @@ function mergeNote(local: Note, remote: RemoteNote): Note {
     next.ts = { ...next.ts, trash: remote.ts.trash };
   }
   // Lock state is never a local guess: it comes with the wrapped key and the
-  // epoch, which only the server transaction can hand out consistently.
-  if (isNewer(remote.ts.lock, local.ts.lock) || remote.keyEpoch !== local.keyEpoch) {
+  // epoch, which only the server transaction can hand out consistently, and
+  // only ever raises (each lock and unlock by one). So it is taken only with
+  // a later epoch than this device holds: a row from before a lock done
+  // here, arriving after it, showed the note unlocked again; and one the
+  // server turned back (an earlier epoch, the old key) was taken as it came.
+  if (remote.keyEpoch > local.keyEpoch) {
     next.locked = remote.locked;
     next.keyEpoch = remote.keyEpoch;
     next.wrappedKey = remote.wrappedKey;

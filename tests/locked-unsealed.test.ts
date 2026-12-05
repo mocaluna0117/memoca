@@ -238,3 +238,28 @@ test("this device's own update, echoed as of another epoch, leaves the key its b
   expect((await db().bodies.get(noteId))!.keyEpoch).toBe(note.keyEpoch);
   expect(await text(noteId)).toBe("振込先: 1234567");
 });
+
+test("a row with an earlier epoch than this device holds leaves the note's lock as it is", async () => {
+  const noteId = await noteWithLine(true);
+  const note = (await db().notes.get(noteId))!;
+  // Said to be unlocked, under an earlier epoch and with a later stamp: a
+  // row from before a lock done here, arriving after it, or one turned back.
+  await pulled({
+    notes: [
+      {
+        ...note,
+        locked: false,
+        keyEpoch: 0,
+        wrappedKey: undefined,
+        title: "差し込み",
+        ts: { ...note.ts, lock: { t: note.ts.lock.t + 60_000, d: "elsewhere" } },
+        seq: 3,
+      },
+    ],
+  });
+  const after = (await db().notes.get(noteId))!;
+  expect(after.locked).toBe(true);
+  expect(after.keyEpoch).toBe(note.keyEpoch);
+  expect(after.wrappedKey).toEqual(note.wrappedKey);
+  expect(await text(noteId)).toBe("振込先: 1234567");
+});
