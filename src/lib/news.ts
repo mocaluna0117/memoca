@@ -16,6 +16,16 @@ export type NewsItem = {
 
 export const NEWS: readonly NewsItem[] = [
   {
+    id: "2026-12-05-desktop-0-4-22",
+    date: "2026-12-05",
+    title: "デスクトップ版 0.4.22：Touch ID とコピーの守りを固めました",
+    details: [
+      "金庫を開く Touch ID（Windows では Windows Hello）の確認は、見えていて前面にある窓から求めたときだけ出します。隠れている即席メモの窓からは出ないので、頼んでもいない確認が急に出ることはありません。",
+      "画像をコピーしたときにアプリが作るファイルは、画像の拡張子（png・jpg・gif・webp）だけにしました。",
+      "Mac で更新のあとにキーチェーンの使用を聞かれるのは、これまでどおりです（「常に許可」を選んでください）。",
+    ],
+  },
+  {
     id: "2026-12-05-todo-empty-tomorrow-week",
     date: "2026-12-05",
     title: "Todo の「明日」「今週」も、項目がないときに ＋ から足せるようにしました",
