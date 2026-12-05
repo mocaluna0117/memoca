@@ -43,7 +43,8 @@ afterEach(() => {
 
 async function blobText(body: unknown): Promise<string> {
   const blob = body as Blob;
-  if (typeof blob.arrayBuffer === "function") return new TextDecoder().decode(await blob.arrayBuffer());
+  if (typeof blob.arrayBuffer === "function")
+    return new TextDecoder().decode(await blob.arrayBuffer());
   return await new Promise<string>((resolve) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -153,6 +154,8 @@ test("an unlock that never reaches the server has what it sent let go of", async
 
   await expect(unlockNote(server.client, noteId)).rejects.toThrow("connection lost");
   expect(posted).toEqual(["PASSPORT SCAN bytes", "BANK STATEMENT bytes"]);
-  expect(server.callsTo("notes:discardUploads").map((call) => call.args)).toEqual([{ storageIds: ["s1", "s2"] }]);
+  expect(server.callsTo("notes:discardUploads").map((call) => call.args)).toEqual([
+    { storageIds: ["s1", "s2"] },
+  ]);
   expect((await db().notes.get(noteId))!.locked).toBe(true);
 });

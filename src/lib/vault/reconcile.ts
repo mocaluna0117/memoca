@@ -11,6 +11,7 @@ import { plainCopies, relockCopies, settleHeldCopies } from "@/lib/media/relock-
 import { stamp } from "@/lib/sync/clock";
 import { openDoc, withDetachedDoc } from "@/lib/sync/docs";
 import type { SyncEngine } from "@/lib/sync/engine";
+import { retireLockedTabs } from "@/lib/quick/locked-tabs";
 import { renameFolder } from "@/lib/sync/mutations";
 import { attachmentRefs } from "@/lib/sync/ydoc";
 import { sealAttachments } from "./actions";
@@ -380,6 +381,8 @@ export type RepairReport = {
   plainCopies: number;
   /** Encrypted files shown by notes that are not locked whose copy does not fit the allowance. */
   plainCopiesTooLarge: number;
+  /** Quick note tabs deleted as the notes saved from them are locked (lib/quick/locked-tabs). */
+  tabsRetired: number;
   unreadable: number;
 };
 
@@ -405,11 +408,14 @@ export function repairLocks(
       copiesTooLarge: 0,
       plainCopies: 0,
       plainCopiesTooLarge: 0,
+      tabsRetired: 0,
       unreadable: 0,
     };
     await purgeLockedBlobs().catch(() => 0);
     await settleHeldCopies(engine?.current ?? null).catch(() => 0);
     report.inboxUnlocked = await clearInboxLock(client).catch(() => false);
+    // Before the copies below: a tab's pictures added to its locked note get theirs in this pass.
+    report.tabsRetired = await retireLockedTabs(client).catch(() => 0);
     if (!vault.isUnlocked) return report;
     report.namesRestored = await unsealFolderNames();
     const resumed = await resumeUnlockJob(client, engine).catch(() => null);

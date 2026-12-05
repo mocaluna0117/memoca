@@ -83,6 +83,11 @@ export function LockRepairs() {
         { action: { label: "設定を開く", onClick: () => goTo("/app/settings") } },
       );
     }
+    if (report.tabsRetired > 0) {
+      toast.success(
+        `ロックしたメモを書いたクイックメモのタブ ${report.tabsRetired} 件を、閉じて完全に削除しました。保存したあとの書き足しは、ロックしたメモの最後に移しています。`,
+      );
+    }
     if (report.unreadable > unreadableSeen.current) {
       toast.warning(`この金庫の鍵では開けないメモが ${report.unreadable} 件あります`, {
         action: { label: "設定を開く", onClick: () => goTo("/app/settings") },

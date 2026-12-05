@@ -265,6 +265,35 @@ export function copyQuickBody(
   });
 }
 
+/**
+ * Adds a quick note's body at the end of a note's, after what it holds: its
+ * blocks as {@link copyQuickBody} writes them (blank lines at either end
+ * left out), each with an id of its own, as a note holds each block once.
+ */
+export function appendQuickBody(from: Y.Doc, into: Y.Doc): void {
+  const scratch = new Y.Doc();
+  copyQuickBody(from, scratch, []);
+  const isGroup = (node: unknown): node is Y.XmlElement =>
+    node instanceof Y.XmlElement && node.nodeName === "blockGroup";
+  const made = bodyFragment(scratch).toArray().find(isGroup)?.toArray() ?? [];
+  if (made.length === 0) return;
+  const copies = made.map((node) => (node as Y.XmlElement).clone());
+  const renumber = (node: Y.XmlElement) => {
+    if (node.nodeName === "blockContainer") node.setAttribute("id", uuidv4());
+    for (const child of node.toArray()) if (child instanceof Y.XmlElement) renumber(child);
+  };
+  into.transact(() => {
+    const target = bodyFragment(into);
+    let group = target.toArray().find(isGroup);
+    if (!group) {
+      group = new Y.XmlElement("blockGroup");
+      target.insert(target.length, [group]);
+    }
+    group.insert(group.length, copies);
+    for (const copy of copies) renumber(copy);
+  });
+}
+
 /** Adds a paragraph for each line at the end of a note's body (see {@link appendBlocks}). */
 export function appendParagraphs(doc: Y.Doc, lines: string[]): void {
   appendBlocks(
