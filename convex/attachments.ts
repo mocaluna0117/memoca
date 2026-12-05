@@ -76,10 +76,10 @@ export const reserve = mutation({
         : args.category === "image"
           ? config.maxImageBytes
           : config.maxVideoBytes;
-    if (args.bytes <= 0 || args.bytes > cap) {
+    if (!Number.isInteger(args.bytes) || args.bytes <= 0 || args.bytes > cap) {
       return { status: "rejected" as const, reason: "tooLarge", uploadUrl: null, cap };
     }
-    if (user.usedBytes + user.reservedBytes + args.bytes > user.quotaBytes) {
+    if (!(user.usedBytes + user.reservedBytes + args.bytes <= user.quotaBytes)) {
       return { status: "rejected" as const, reason: "quotaExceeded", uploadUrl: null };
     }
 

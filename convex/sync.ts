@@ -694,7 +694,8 @@ async function applyUpdateOp(
   // client would send it again and again with everything after it.
   if (size > UPDATE_INLINE_LIMIT) return reject(op.opId, "tooLarge");
   const { user, usedDelta, reservedDelta } = session;
-  if (user.usedBytes + usedDelta + user.reservedBytes + reservedDelta + size > user.quotaBytes) {
+  // Written so that anything not a number refuses rather than lets through.
+  if (!(user.usedBytes + usedDelta + user.reservedBytes + reservedDelta + size <= user.quotaBytes)) {
     return reject(op.opId, "quotaExceeded");
   }
 

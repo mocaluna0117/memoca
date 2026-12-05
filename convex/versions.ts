@@ -5,6 +5,7 @@ import { type MutationCtx, internalMutation, mutation, query } from "./_generate
 import { uploadedSize } from "./lib/files";
 import { withinLimits } from "./lib/limits";
 import { maxVersionBytes } from "./lib/quota";
+import { tryToSpend } from "./lib/rateLimits";
 import { requireUser } from "./lib/user";
 import { VERSION_GAP_MS, VERSION_KEEP_MS, versionsToDrop } from "./lib/versions";
 
@@ -18,6 +19,12 @@ const versionsOf = (ctx: MutationCtx, userId: Id<"users">, noteId: string) =>
 async function drop(ctx: MutationCtx, version: Doc<"noteVersions">) {
   await ctx.storage.delete(version.storageId);
   await ctx.db.delete(version._id);
+  const owner = await ctx.db.get(version.userId);
+  if (owner) {
+    await ctx.db.patch(owner._id, {
+      versionBytes: Math.max(0, (owner.versionBytes ?? 0) - version.size),
+    });
+  }
 }
 
 /** Lets go of every version of a note: when it is purged, locked or unlocked. */
@@ -31,7 +38,9 @@ export async function dropVersions(ctx: MutationCtx, userId: Id<"users">, noteId
  * updates are when it is locked. One at most every ten minutes
  * ("tooSoon" otherwise), unless `beforeRestore`: the note as it was just
  * before an earlier version was put back, so that can be undone too. Fewer
- * are kept the older they are (versionsToDrop).
+ * are kept the older they are (versionsToDrop). An account's versions take
+ * at most its quota all together ("tooLarge" past it), and a few dozen are
+ * kept an hour at most (lib/rateLimits versions; "tooSoon" past it).
  */
 export const save = mutation({
   args: {
@@ -66,6 +75,8 @@ export const save = mutation({
     const size = await uploadedSize(ctx, user._id, args.storageId);
     if (size === null) return refuse("missingUpload");
     if (size > maxVersionBytes(note)) return refuse("tooLarge");
+    if (!((user.versionBytes ?? 0) + size <= user.quotaBytes)) return refuse("tooLarge");
+    if (!(await tryToSpend(ctx, "versions", user._id))) return refuse("tooSoon");
 
     await ctx.db.insert("noteVersions", {
       userId: user._id,
@@ -76,6 +87,7 @@ export const save = mutation({
       size,
       createdAt: now,
     });
+    await ctx.db.patch(user._id, { versionBytes: (user.versionBytes ?? 0) + size });
     for (const old of versionsToDrop(versions, now)) await drop(ctx, old);
     return { status: "ok" as const };
   },

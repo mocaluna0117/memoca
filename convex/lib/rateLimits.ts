@@ -31,6 +31,12 @@ export const LIMITS = {
    * them (MAX_REMINDERS) at once.
    */
   reminders: { kind: "token bucket", rate: 2000, period: HOUR, capacity: 500 },
+  /**
+   * A note's versions kept (versions.save): one every ten minutes a note
+   * while it is edited, and one before each restore. Past this, one is
+   * simply not kept this time ("tooSoon"), never an error.
+   */
+  versions: { kind: "token bucket", rate: 60, period: HOUR, capacity: 20 },
 } satisfies Record<string, RateLimitConfig & { capacity: number }>;
 
 export type LimitName = keyof typeof LIMITS;
@@ -61,6 +67,16 @@ export async function spend(
       retryAfter: Math.ceil(retryAfter ?? 60_000),
     });
   }
+}
+
+/** Takes one of the account's `name` limit, if there is one to take: whether there was. Nothing thrown. */
+export async function tryToSpend(
+  ctx: MutationCtx,
+  name: LimitName,
+  userId: Id<"users">,
+): Promise<boolean> {
+  const { ok } = await limiter.limit(ctx, name, { key: userId });
+  return ok;
 }
 
 /**

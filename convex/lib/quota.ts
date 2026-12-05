@@ -22,9 +22,11 @@ export function overdraftBytes(user: Doc<"users">): number {
  * passes.
  */
 export function exceedsQuota(user: Doc<"users">, delta: number): boolean {
+  // Written so that anything not a number refuses rather than lets through.
+  if (!Number.isFinite(delta)) return true;
   return (
     delta > 0 &&
-    user.usedBytes + user.reservedBytes + delta > user.quotaBytes + overdraftBytes(user)
+    !(user.usedBytes + user.reservedBytes + delta <= user.quotaBytes + overdraftBytes(user))
   );
 }
 

@@ -352,15 +352,18 @@ type Swap = {
 /**
  * The snapshot and files a lock or unlock puts in place, with their sizes as
  * stored rather than as the client gave them; or why they cannot be taken.
- * Checked before anything is written.
+ * A snapshot is either inline or a file, never both nor neither: its size
+ * is always what is kept, never the one the client gave. Checked before
+ * anything is written.
  */
 async function measured<S extends Snapshot | null>(
   ctx: MutationCtx,
   userId: Id<"users">,
   snapshot: S,
   swaps: Swap[],
-): Promise<{ snapshot: S; swaps: Swap[] } | "missingUpload"> {
+): Promise<{ snapshot: S; swaps: Swap[] } | "missingUpload" | "badSnapshot"> {
   let sized = snapshot;
+  if (snapshot && !snapshot.payload === !snapshot.storageId) return "badSnapshot";
   if (snapshot?.storageId) {
     const size = await uploadedSize(ctx, userId, snapshot.storageId);
     if (size === null) return "missingUpload";
@@ -513,7 +516,7 @@ export const lockNote = mutation({
     );
     if (leftover) return refuse(leftover);
     const sized = await measured(ctx, user._id, args.snapshot, args.attachments);
-    if (sized === "missingUpload") return refuse(sized);
+    if (typeof sized === "string") return refuse(sized);
     const growth = await swapGrowth(ctx, user._id, args.noteId, sized.swaps);
     if (exceedsQuota(user, sized.snapshot.size - note.bodyBytes + growth)) {
       return refuse("quotaExceeded");
@@ -601,7 +604,7 @@ export const unlockNote = mutation({
     if (args.snapshot.iv) return refuse("unexpectedIv");
     if (await tooManyUpdates(ctx, user._id, args.noteId)) return refuse("compactFirst");
     const sized = await measured(ctx, user._id, args.snapshot, args.attachments);
-    if (sized === "missingUpload") return refuse(sized);
+    if (typeof sized === "string") return refuse(sized);
     const growth = await swapGrowth(ctx, user._id, args.noteId, sized.swaps);
     if (exceedsQuota(user, sized.snapshot.size - note.bodyBytes + growth)) {
       return refuse("quotaExceeded");
@@ -741,7 +744,7 @@ export const lockAttachments = mutation({
       null,
       args.attachments.filter((a) => own.has(a.attachmentId)),
     );
-    if (sized === "missingUpload") return { status: "rejected" as const, reason: sized };
+    if (typeof sized === "string") return { status: "rejected" as const, reason: sized };
     if (exceedsQuota(user, await swapGrowth(ctx, user._id, args.noteId, sized.swaps))) {
       return { status: "rejected" as const, reason: "quotaExceeded" };
     }

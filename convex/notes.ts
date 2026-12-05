@@ -199,6 +199,8 @@ export const compact = mutation({
     if (args.coversThroughSeq !== note.lastUpdateSeq) return refuse("behind");
     if (note.locked && !args.iv) return refuse("plaintextIntoLockedNote");
     if (!args.payload && !args.storageId) return refuse("emptySnapshot");
+    // One or the other: with both, the inline one would be kept uncounted.
+    if (args.payload && args.storageId) return refuse("badSnapshot");
     if (args.payload && args.payload.byteLength > SNAPSHOT_INLINE_LIMIT) {
       return refuse("snapshotTooLargeInline");
     }

@@ -53,6 +53,12 @@ export default defineSchema({
     quotaBytes: v.number(),
     usedBytes: v.number(),
     reservedBytes: v.number(),
+    /**
+     * What the account's notes' versions (noteVersions) take, all together:
+     * not counted in usedBytes, but held to the same quota (versions.save).
+     * Unset on accounts from before it was kept: taken as none.
+     */
+    versionBytes: v.optional(v.number()),
     settings: v.object({
       theme: v.union(v.literal("system"), v.literal("light"), v.literal("dark")),
       /** The app's look (src/lib/style.ts), on every device of the account: unset, the first (stylish). */

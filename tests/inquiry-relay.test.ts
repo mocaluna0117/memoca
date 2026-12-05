@@ -10,7 +10,7 @@ vi.mock("convex/browser", () => ({
 }));
 
 import { POST } from "@/app/api/inquiry/route";
-import { inquirySender } from "@/lib/inquiry-relay";
+import { inquirySender, senderAddress, senderPlace } from "@/lib/inquiry-relay";
 
 const SENT = {
   body: "ログインできません",
@@ -101,5 +101,32 @@ describe("the site's relay for inquiries sent signed out", () => {
     expect((await ask([SENT])).status).toBe(400);
     expect(relay).not.toHaveBeenCalled();
     expect(h.direct).not.toHaveBeenCalled();
+  });
+});
+
+describe("where a sender is, as counted", () => {
+  test("an IPv4 address as it is", () => {
+    expect(senderPlace("203.0.113.7")).toBe("203.0.113.7");
+    expect(senderPlace("::ffff:203.0.113.7")).toBe("203.0.113.7");
+  });
+
+  test("an IPv6 address by its /64: one connection's addresses are one sender", () => {
+    const one = senderPlace("2001:db8:1:2:aaaa:bbbb:cccc:dddd");
+    expect(one).toBe("2001:db8:1:2::/64");
+    expect(senderPlace("2001:db8:1:2::1")).toBe(one);
+    expect(senderPlace("2001:0DB8:0001:0002:ffff::9")).toBe(one);
+    expect(senderPlace("[2001:db8:1:2::5%en0]")).toBe(one);
+    expect(senderPlace("2001:db8:1:3::1")).not.toBe(one);
+    expect(senderPlace("2001:db8::1")).toBe("2001:db8:0:0::/64");
+  });
+
+  test("read from what Vercel wrote", () => {
+    expect(senderAddress(new Headers({ "x-real-ip": "2001:db8:1:2::77" }))).toBe(
+      "2001:db8:1:2::/64",
+    );
+    expect(senderAddress(new Headers({ "x-forwarded-for": "203.0.113.9, 10.0.0.1" }))).toBe(
+      "203.0.113.9",
+    );
+    expect(senderAddress(new Headers())).toBe("");
   });
 });

@@ -24,9 +24,12 @@ const BODIES = new Set(["payload"]);
 
 /**
  * Whether every string and every byte string in `value` is within the
- * limits above, looked for at any depth.
+ * limits above, looked for at any depth; and every number is a number (not
+ * NaN or infinite, which a request made by hand can send and every sum and
+ * comparison they meet would go wrong with).
  */
 export function withinLimits(value: unknown, field = ""): boolean {
+  if (typeof value === "number") return Number.isFinite(value);
   if (typeof value === "string") {
     return value.length <= (SORT_KEYS.has(field) ? MAX_SORT_KEY : MAX_TEXT);
   }
