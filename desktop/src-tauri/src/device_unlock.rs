@@ -16,6 +16,8 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use std::time::{Duration, Instant};
+use tauri::WebviewWindow;
 
 /// How the computer checks the person, as the page names it.
 #[tauri::command]
@@ -26,15 +28,46 @@ pub async fn device_unlock_kind() -> Option<&'static str> {
         .flatten()
 }
 
+/// How long the window asking may take to come out in front (shown by the
+/// hotkey a moment before, say) before it is answered as cancelled.
+const IN_FRONT_WAIT: Duration = Duration::from_millis(1500);
+
 /// The computer's secret, once the person has proved themselves: made the
 /// first time (`create`), and the same ever after. An error the page shows
 /// as the unlock not going through ("cancelled" when the person said no).
+///
+/// Only for a window that is shown and in front. Any script on the site may
+/// call this, from the quick note's window kept loaded out of sight among
+/// others, and would put Touch ID or Windows Hello in front of someone who
+/// asked for nothing, hoping they approve it. Asked from elsewhere, it is
+/// answered as cancelled, which the page takes quietly: the person can still
+/// ask with its button.
 #[tauri::command]
-pub async fn device_unlock_secret(create: bool) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || platform::secret(create))
-        .await
-        .map_err(|error| error.to_string())?
-        .map(|secret| STANDARD.encode(secret))
+pub async fn device_unlock_secret(webview: WebviewWindow, create: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !in_front(&webview) {
+            return Err("cancelled (not in front)".to_string());
+        }
+        platform::secret(create)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map(|secret| STANDARD.encode(secret))
+}
+
+/// Whether the window is shown and in front (the key window of the active
+/// app on a Mac, the foreground window on Windows), waiting a moment for it.
+fn in_front(window: &WebviewWindow) -> bool {
+    let until = Instant::now() + IN_FRONT_WAIT;
+    loop {
+        if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[cfg(target_os = "macos")]
