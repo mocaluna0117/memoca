@@ -434,7 +434,8 @@ describe("giving a note that is not locked its own copy of an encrypted file", (
 
     // Its sealed name and type gone: nothing to name it by.
     await sealedFile("stripped", "a");
-    const { metaSealed: _gone, ...stripped } = (await db().attachments.get("stripped"))!;
+    const stripped = (await db().attachments.get("stripped"))!;
+    delete stripped.metaSealed;
     await db().attachments.put({ ...stripped, name: "買い物リスト.png", mime: "image/png" });
     await db().notes.put(note("e"));
     await writeBody("e", [refFor("stripped")]);
