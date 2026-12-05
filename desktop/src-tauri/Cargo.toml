@@ -28,12 +28,15 @@ tauri-plugin-window-state = "2"
 
 # Kept out of Alt-Tab: the window's extended style (window.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
-# Touch ID (device_unlock.rs): asked by the app, the secret kept in the keychain.
+# Touch ID (device_unlock.rs): asked by the app, the secret sealed to a key
+# of the Secure Enclave (the keychain up to 0.4.23).
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSArray", "NSURL", "NSProcessInfo", "NSBundle", "NSSet", "NSNotification", "NSOperation", "block2"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "LAError", "block2"] }
 block2 = "0.6"
 security-framework = "3"
+security-framework-sys = "2"
+core-foundation = "0.10"
 # Images copied as files (clipboard.rs); the app made active and its windows
 # looked at, asked of AppKit itself (activation.rs); the app in use before
 # Memoca, followed and handed the keyboard back (previous_app.rs).

@@ -6,10 +6,10 @@
 //! passkey in its window cannot be had (docs/DESKTOP.md).
 //!
 //! - Mac: Touch ID (or the Mac's password, if Touch ID will not do), asked by
-//!   the app through LocalAuthentication; the secret is 32 random bytes kept
-//!   in the login keychain. The check is the app's own: anything running as
-//!   the person could read the keychain item without it, as it could read
-//!   what else the person keeps there.
+//!   the app through LocalAuthentication; the secret is 32 random bytes
+//!   sealed to a key of the Mac's Secure Enclave, which opens it only for
+//!   the person (device_unlock_macos.rs; up to 0.4.23, kept in the login
+//!   keychain).
 //! - Windows: a Windows Hello key of the app's (in the TPM where there is
 //!   one), whose signature over a fixed text is the secret: none without
 //!   Windows Hello's own check, and nothing kept beside it.
@@ -50,13 +50,34 @@ pub async fn device_unlock_secret(webview: WebviewWindow, create: bool) -> Resul
             return Err("cancelled (not in front)".to_string());
         }
         let asking = Asking::begin();
-        let secret = platform::secret(create);
+        let secret = secret(&webview, create);
         bring_back(webview, asking);
         secret
     })
     .await
     .map_err(|error| error.to_string())?
     .map(|secret| STANDARD.encode(secret))
+}
+
+/// The file the Mac's sealed secret is kept in, in the app's own folder.
+#[cfg(target_os = "macos")]
+const KEPT: &str = "vault-unlock.json";
+
+#[cfg(target_os = "macos")]
+fn secret(webview: &WebviewWindow, create: bool) -> Result<Vec<u8>, String> {
+    use tauri::Manager;
+    let kept = webview
+        .app_handle()
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join(KEPT));
+    platform::secret(create, kept.as_deref(), platform::SERVICE)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn secret(_webview: &WebviewWindow, create: bool) -> Result<Vec<u8>, String> {
+    platform::secret(create)
 }
 
 /// How many checks are under way, or just over (see [`bring_back`]).
@@ -161,72 +182,8 @@ fn foreground(window: &WebviewWindow) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-mod platform {
-    use block2::RcBlock;
-    use objc2::runtime::Bool;
-    use objc2_foundation::{NSError, NSString};
-    use objc2_local_authentication::{LAContext, LAPolicy};
-    use security_framework::passwords::{get_generic_password, set_generic_password};
-    use std::sync::mpsc;
-
-    const SERVICE: &str = "io.github.mocaluna0117.memoca.vault-unlock";
-    const ACCOUNT: &str = "secret";
-    /// LAErrorUserCancel, LAErrorAppCancel, LAErrorSystemCancel.
-    const CANCELLED: [isize; 3] = [-2, -9, -4];
-
-    pub fn kind() -> Option<&'static str> {
-        let context = unsafe { LAContext::new() };
-        unsafe {
-            context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics)
-        }
-        .ok()
-        .map(|_| "touchId")
-    }
-
-    /// Touch ID, or the Mac's password if Touch ID will not do.
-    fn prove() -> Result<(), String> {
-        let context = unsafe { LAContext::new() };
-        let (tx, rx) = mpsc::channel();
-        let reply = RcBlock::new(move |ok: Bool, error: *mut NSError| {
-            let outcome = if ok.as_bool() {
-                Ok(())
-            } else {
-                // SAFETY: the error LocalAuthentication hands over, if any, for this call.
-                let code = unsafe { error.as_ref() }.map(|error| error.code());
-                Err(match code {
-                    Some(code) if CANCELLED.contains(&code) => "cancelled".to_string(),
-                    Some(code) => format!("touch-id-failed ({code})"),
-                    None => "touch-id-failed".to_string(),
-                })
-            };
-            let _ = tx.send(outcome);
-        });
-        let reason = NSString::from_str("金庫を開く");
-        unsafe {
-            context.evaluatePolicy_localizedReason_reply(
-                LAPolicy::DeviceOwnerAuthentication,
-                &reason,
-                &reply,
-            )
-        };
-        rx.recv().map_err(|error| error.to_string())?
-    }
-
-    pub fn secret(create: bool) -> Result<Vec<u8>, String> {
-        prove()?;
-        match get_generic_password(SERVICE, ACCOUNT) {
-            Ok(secret) if secret.len() == 32 => Ok(secret),
-            _ if create => {
-                let mut secret = vec![0u8; 32];
-                getrandom::fill(&mut secret).map_err(|error| error.to_string())?;
-                set_generic_password(SERVICE, ACCOUNT, &secret)
-                    .map_err(|error| error.to_string())?;
-                Ok(secret)
-            }
-            _ => Err("no-secret".into()),
-        }
-    }
-}
+#[path = "device_unlock_macos.rs"]
+mod platform;
 
 #[cfg(windows)]
 mod platform {
