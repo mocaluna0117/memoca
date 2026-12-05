@@ -13,7 +13,7 @@ import type { SyncEngine } from "@/lib/sync/engine";
 import { retireLockedTabs } from "@/lib/quick/locked-tabs";
 import { renameFolder } from "@/lib/sync/mutations";
 import { attachmentRefs } from "@/lib/sync/ydoc";
-import { lockUncovered, resumeUnlockJob } from "./cascade";
+import { NOTHING_UNCOVERED, lockUncovered, resumeUnlockJob } from "./cascade";
 import { lockCoverage, needsLock } from "./model";
 
 export type VaultHealth = {
@@ -333,7 +333,12 @@ export async function resealLockedNotes(engine: SyncEngine | null): Promise<numb
 export type RepairReport = {
   inboxUnlocked: boolean;
   namesRestored: number;
+  /** Notes this device had set out to lock, locked now. */
   notesLocked: number;
+  /** Notes never locked, written in plaintext elsewhere inside a locked folder, locked now: their names. */
+  notesArrivedLocked: string[];
+  /** Notes locked before, found unlocked inside a locked folder and left for the person: their names. */
+  notesLeftUnlocked: string[];
   unlockResumed: boolean;
   /** Files copied into locked notes that now have an encrypted copy there. */
   copiesLocked: number;
@@ -364,6 +369,8 @@ export function repairLocks(
       inboxUnlocked: false,
       namesRestored: 0,
       notesLocked: 0,
+      notesArrivedLocked: [],
+      notesLeftUnlocked: [],
       unlockResumed: false,
       copiesLocked: 0,
       copiesTooLarge: 0,
@@ -381,7 +388,10 @@ export function repairLocks(
     report.namesRestored = await unsealFolderNames();
     const resumed = await resumeUnlockJob(client, engine).catch(() => null);
     report.unlockResumed = Boolean(resumed && resumed.total > 0 && resumed.pending.length === 0);
-    report.notesLocked = await lockUncovered(client, engine).catch(() => 0);
+    const uncovered = await lockUncovered(client, engine).catch(() => NOTHING_UNCOVERED);
+    report.notesLocked = uncovered.finished;
+    report.notesArrivedLocked = uncovered.arrived;
+    report.notesLeftUnlocked = uncovered.left;
     const copies = await relockCopiedFiles(client).catch(() => ({ copied: 0, tooLarge: 0 }));
     report.copiesLocked = copies.copied;
     report.copiesTooLarge = copies.tooLarge;

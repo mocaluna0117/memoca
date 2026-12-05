@@ -10,6 +10,7 @@ import type { Stamp } from "@/lib/types";
 import { flushAll } from "@/lib/sync/docs";
 import type { SyncEngine } from "@/lib/sync/engine";
 import { lockNote, unlockNote, uploadsUnderWay } from "./actions";
+import { noteName } from "@/lib/note-name";
 import { lockCoverage, needsLock, planFolderLock, planFolderUnlock } from "./model";
 
 export type CascadeResult = {
@@ -133,6 +134,8 @@ export async function changeNote(
   report?: LockReport,
 ): Promise<string | null> {
   let reason = "unknown";
+  // Before anything can stop it: what is left is finished by the repair pass.
+  if (direction === "lock") await intendLock(noteId);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (!vault.isUnlocked) throw new CascadeAbort("vaultClosed");
     if (typeof navigator !== "undefined" && !navigator.onLine) throw new CascadeAbort("offline");
@@ -151,11 +154,17 @@ export async function changeNote(
     if (outcome.status === "ok") {
       if (report) report.copiesLeft += outcome.copiesLeft ?? 0;
       // Locked now: no folder's unlock left part way takes it off again.
-      if (direction === "lock") await dropFromJobs([noteId]);
+      if (direction === "lock") {
+        await dropFromJobs([noteId]);
+        await dropIntents([noteId]);
+      }
       return null;
     }
     reason = outcome.reason;
-    if (reason === "alreadyLocked" || reason === "notLocked" || reason === "unknownNote") return null;
+    if (reason === "alreadyLocked" || reason === "notLocked" || reason === "unknownNote") {
+      if (direction === "lock") await dropIntents([noteId]);
+      return null;
+    }
     if (reason === "vaultLocked") throw new CascadeAbort("vaultClosed");
     if (reason === "compactFirst" && engine) {
       await engine.compact(noteId).catch(() => undefined);
@@ -341,28 +350,93 @@ const needsCover = (folderId: string | null, coverage: Map<string, string>) =>
   folderId !== null && coverage.has(folderId);
 
 /**
- * Locks every plaintext note inside a locked folder: those left over when a
- * folder lock was interrupted, or that arrived from a device that wrote them
- * in plaintext. Skipped while another cascade runs. Returns how many.
+ * Notes this device set out to lock (by a folder's lock, a move into a
+ * locked folder, or by hand), each with the epoch it had then. Locked
+ * since, here or elsewhere, its epoch has moved on and the entry counts for
+ * nothing.
+ */
+async function readIntents(): Promise<Record<string, number>> {
+  return getMeta<Record<string, number>>(META.lockIntents, {});
+}
+
+async function intendLock(noteId: string): Promise<void> {
+  const note = await db().notes.get(noteId);
+  if (!note || note.locked) return;
+  const intents = await readIntents();
+  if (intents[noteId] === note.keyEpoch) return;
+  await setMeta(META.lockIntents, { ...intents, [noteId]: note.keyEpoch });
+}
+
+async function dropIntents(noteIds: string[]): Promise<void> {
+  const intents = await readIntents();
+  if (!noteIds.some((id) => id in intents)) return;
+  const kept = { ...intents };
+  for (const id of noteIds) delete kept[id];
+  if (Object.keys(kept).length === 0) await db().meta.delete(META.lockIntents);
+  else await setMeta(META.lockIntents, kept);
+}
+
+/** What {@link lockUncovered} did, and left. */
+export type UncoveredResult = {
+  /** Notes this device had set out to lock, locked now. */
+  finished: number;
+  /** Never locked, written in plaintext elsewhere, locked now: their names. */
+  arrived: string[];
+  /** Locked before and found unlocked, not locked again: their names. */
+  left: string[];
+};
+
+export const NOTHING_UNCOVERED: UncoveredResult = { finished: 0, arrived: [], left: [] };
+
+/**
+ * Locks the plaintext notes inside a locked folder that can be locked
+ * without asking: those this device set out to lock and did not finish (a
+ * folder's lock cut short), and those never locked, written in plaintext on
+ * a device that did not know of the lock yet. Skipped while another cascade
+ * runs.
+ *
+ * A note locked before (its epoch past 0) and found unlocked is left as it
+ * is, read only, for the person to look at: that it was unlocked elsewhere
+ * is only what the server says, and what it holds then is what the server
+ * sent. Locked here, a new key would seal the server's text as theirs.
  */
 export async function lockUncovered(
   client: ConvexReactClient,
   engine: SyncEngine | null,
-): Promise<number> {
-  if (!vault.isUnlocked || (typeof navigator !== "undefined" && !navigator.onLine)) return 0;
-  const result = await exclusive(async () => {
+): Promise<UncoveredResult> {
+  if (!vault.isUnlocked || (typeof navigator !== "undefined" && !navigator.onLine)) {
+    return NOTHING_UNCOVERED;
+  }
+  const result = await exclusive(async (): Promise<UncoveredResult> => {
     const database = db();
     const coverage = lockCoverage(await database.folders.toArray());
-    const noteIds = (await database.notes.toArray())
-      .filter((note) => needsLock(note, coverage))
-      .map((note) => note.noteId);
-    if (noteIds.length === 0) return 0;
+    const notes = await database.notes.toArray();
+    const intents = await readIntents();
+    // Entries for notes locked since, gone, or moved on: let go.
+    const stale = Object.keys(intents).filter((id) => {
+      const note = notes.find((n) => n.noteId === id);
+      return !note || note.locked || note.purged || note.keyEpoch !== intents[id];
+    });
+    if (stale.length > 0) await dropIntents(stale);
+
+    const uncovered = notes.filter((note) => needsLock(note, coverage));
+    const mine = uncovered.filter((note) => intents[note.noteId] === note.keyEpoch);
+    const arrived = uncovered.filter((note) => !mine.includes(note) && note.keyEpoch === 0);
+    const left = uncovered.filter((note) => !mine.includes(note) && !arrived.includes(note));
+    const nameOf = (note: (typeof notes)[number]) => noteName(note.title, note.preview).text;
+    const outcome: UncoveredResult = { finished: 0, arrived: [], left: left.map(nameOf) };
+    const toLock = [...mine, ...arrived];
+    if (toLock.length === 0) return outcome;
     const release = vault.hold();
     try {
-      return (await runNotes(client, engine, noteIds, "lock")).done;
+      const run = await runNotes(client, engine, toLock.map((note) => note.noteId), "lock");
+      const pending = new Set(run.pending.map((p) => p.noteId));
+      outcome.finished = mine.filter((note) => !pending.has(note.noteId)).length;
+      outcome.arrived = arrived.filter((note) => !pending.has(note.noteId)).map(nameOf);
+      return outcome;
     } finally {
       release();
     }
   }, true);
-  return result ?? 0;
+  return result ?? NOTHING_UNCOVERED;
 }

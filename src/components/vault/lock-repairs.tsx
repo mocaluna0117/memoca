@@ -14,6 +14,19 @@ import { NO_PASS_YET, type RepairSchedule, repairDue, settled } from "@/lib/vaul
 /** How long sync is given to settle further before the pass runs. */
 const REPAIR_AFTER_MS = 2_000;
 
+/** Up to three names, in 「」 and cut short when long, and how many more. */
+function namesOf(names: string[]): string {
+  const short = (name: string) => {
+    const characters = Array.from(name);
+    return characters.length > 40 ? `${characters.slice(0, 40).join("")}…` : name;
+  };
+  const shown = names
+    .slice(0, 3)
+    .map((name) => `「${short(name)}」`)
+    .join("、");
+  return names.length > 3 ? `${shown} ほか ${names.length - 3} 件` : shown;
+}
+
 /**
  * Puts right what earlier versions left behind: folder names they sealed,
  * plaintext notes and files inside locks, an unfinished unlock, Inbox's old
@@ -37,6 +50,7 @@ export function LockRepairs() {
   // Said once per session: the repair pass runs often.
   const copiesWarned = useRef(false);
   const plainCopiesWarned = useRef(false);
+  const leftUnlockedWarned = useRef(false);
 
   useEffect(() => {
     mounted.current = true;
@@ -61,6 +75,20 @@ export function LockRepairs() {
     if (report.unlockResumed) toast.success("フォルダのロックを外す処理を再開しました");
     if (report.notesLocked > 0)
       toast.success(`ロックが途中だったメモ ${report.notesLocked} 件をロックしました`);
+    if (report.notesArrivedLocked.length > 0) {
+      // Said with their names: what is locked here is sealed as the person's.
+      toast.success(
+        `ロックしたフォルダの中に、ロックを知らない端末で暗号化されずに書かれたメモが ${report.notesArrivedLocked.length} 件あったため、ロックしました：${namesOf(report.notesArrivedLocked)}`,
+        { duration: 15_000 },
+      );
+    }
+    if (report.notesLeftUnlocked.length > 0 && !leftUnlockedWarned.current) {
+      leftUnlockedWarned.current = true;
+      toast.warning(
+        `ロックしたフォルダの中に、ロックが外れた状態で届いたメモが ${report.notesLeftUnlocked.length} 件あります：${namesOf(report.notesLeftUnlocked)}。ほかの端末で外した覚えがなければ、内容を確かめてからロックしてください。`,
+        { duration: 30_000 },
+      );
+    }
     if (report.copiesLocked > 0) {
       toast.success(
         `ほかのメモからロックしたメモにコピーされていた画像 ${report.copiesLocked} 件を、そのメモ用に暗号化しました`,

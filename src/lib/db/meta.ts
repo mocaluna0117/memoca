@@ -48,6 +48,8 @@ export const META = {
   resealed: "resealed",
   /** A folder unlock this device has not finished, to resume on next open. */
   unlockJob: "unlockJob",
+  /** Notes this device set out to lock, with the epoch each had then (vault/cascade). */
+  lockIntents: "lockIntents",
   /** Copies of other notes' files the server refused, and what they copied. */
   refusedCopies: "refusedCopies",
   /**
