@@ -62,6 +62,8 @@ export const META = {
   quickTabs: "quickTabs",
   /** Whether each of the quick note's tabs holds what is not saved, as last seen here: under `quickUnsaved:<account>`. */
   quickUnsaved: "quickUnsaved",
+  /** Each quick note's tab as last written in here, and the note it was saved to then (lib/quick/written-here.ts): never synced. */
+  quickWrittenHere: "quickWrittenHere",
   /** Images written again as WebP whose replacement the server has yet to hear of. */
   replacedToTell: "replacedToTell",
   /** Images that, written again as WebP, came to no less (or are animated): not offered again. */

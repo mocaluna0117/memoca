@@ -80,6 +80,7 @@ import {
   useQuickTabs,
 } from "@/lib/quick/draft";
 import { makeTabNote, onSavedChange, readSaved, writeSaved } from "@/lib/quick/tabs";
+import { rememberWrittenHere } from "@/lib/quick/written-here";
 import { wholeBody } from "@/lib/quick/todo";
 import { migrateLocalDrafts } from "@/lib/quick/migrate-drafts";
 import { vault } from "@/lib/crypto/vault";
@@ -152,6 +153,8 @@ const folderName = (folder: Folder | undefined) =>
 const textOf = (doc: Y.Doc) => ({ text: extractText(doc), key: quickKey(doc) });
 /** The most images one quick note takes. */
 const MAX_IMAGES = 10;
+/** How long after the writing in a tab pauses it is kept as written here (lib/quick/written-here). */
+const REMEMBER_AFTER_MS = 1_000;
 
 /** Whether a file is an image, or one a phone sends as a HEIC photo with no type. */
 const isImage = (file: File) => file.type.startsWith("image/") || /\.(heic|heif)$/i.test(file.name);
@@ -858,9 +861,31 @@ function Capture({
     // Its body observed, not the document's updates: with something
     // listening for those, Yjs writes each change out as one, every key.
     const body = bodyFragment(doc);
-    const listener = () => onEdit();
+    // Written here: kept as it is left, with the note it was saved to then
+    // (lib/quick/written-here), a moment after the writing pauses.
+    let pending: ReturnType<typeof setTimeout> | null = null;
+    const remember = () => {
+      pending = null;
+      void rememberWrittenHere(noteId, quickKey(doc), savedRef.current?.noteId ?? null).catch(
+        () => {},
+      );
+    };
+    const listener = (_events: unknown, transaction: Y.Transaction) => {
+      onEdit();
+      if (!transaction.local) return;
+      if (pending) clearTimeout(pending);
+      pending = setTimeout(remember, REMEMBER_AFTER_MS);
+    };
     body.observeDeep(listener);
-    return () => body.unobserveDeep(listener);
+    return () => {
+      body.unobserveDeep(listener);
+      if (pending) {
+        clearTimeout(pending);
+        remember();
+      }
+    };
+    // Once for the tab's document, which is the tab's own.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc]);
 
   useEffect(() => {

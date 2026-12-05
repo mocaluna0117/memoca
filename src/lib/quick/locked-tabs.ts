@@ -9,6 +9,7 @@ import { appendQuickBody, imageUrls, quickKey } from "@/lib/quick/body";
 import { type SavedAs, closeTab, unsaved } from "@/lib/quick/draft";
 import { readSaved, writeSaved } from "@/lib/quick/tabs";
 import { isQuickTab } from "@/lib/quick/todo-id";
+import { forgetWrittenHere, leftSoHere } from "@/lib/quick/written-here";
 import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
 import { setNoteTrashed } from "@/lib/sync/mutations";
 import { attachmentRefs, extractText } from "@/lib/sync/ydoc";
@@ -33,6 +34,11 @@ type Held = { saved: SavedAs | null; text: string; key: string; images: string[]
  * first added at the end of the locked note (the vault open), so nothing is
  * lost; and it goes only once that note no longer shows the tab's own
  * pictures (the repair pass gives it encrypted copies of them first).
+ *
+ * Added only by the device it was last written in, as it was left there,
+ * into the note it was saved to then (written-here): a tab is an ordinary
+ * note, which the server can write, and what is added goes into the locked
+ * note sealed, as the person's own. A tab not so is left for that device.
  *
  * Run by the repair pass (lib/vault/reconcile), so tabs from before, from
  * other devices and from locks done a folder at a time are seen to as well.
@@ -63,6 +69,7 @@ export async function retireLockedTabs(client: ConvexReactClient): Promise<numbe
     if (unsaved({ text: held.text, key: held.key, images, saved: held.saved })) {
       // Written only encrypted: with the vault closed, left for when it opens.
       if (!vault.isUnlocked) continue;
+      if (!(await leftSoHere(tab.noteId, held.key, note.noteId))) continue;
       await addToNote(tab.noteId, note.noteId, held);
     }
 
@@ -82,7 +89,10 @@ export async function retireLockedTabs(client: ConvexReactClient): Promise<numbe
       if (!shown || shown.some((id) => own.has(id))) continue;
     }
 
-    if (await deleteTab(client, tab.noteId)) retired += 1;
+    if (await deleteTab(client, tab.noteId)) {
+      await forgetWrittenHere(tab.noteId);
+      retired += 1;
+    }
   }
   return retired;
 }

@@ -7,9 +7,10 @@ import * as Y from "yjs";
 import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { DRAFT_DELAY_MS, MAX_TABS, keepDraft, loadTabs, newTabId } from "@/lib/quick/draft";
-import { imageUrls } from "@/lib/quick/body";
+import { imageUrls, quickKey } from "@/lib/quick/body";
 import { SHELL_HIDDEN } from "@/lib/quick/shell";
 import { readSaved } from "@/lib/quick/tabs";
+import { leftSoHere } from "@/lib/quick/written-here";
 import { TODO_TAB_ID } from "@/lib/quick/todo-id";
 import { bodyFragment, extractText } from "@/lib/sync/ydoc";
 
@@ -926,6 +927,39 @@ describe("the quick note's tabs", () => {
     await press(labelled("二つ目 のタブを閉じる"));
     await key({ key: "Escape" }, document.activeElement ?? document);
     expect(h.closed).not.toHaveBeenCalled();
+  });
+
+  test("what is written here is kept as written here, with the note it was saved to; what comes from elsewhere is not", async () => {
+    await render();
+    await type("一つ目");
+    await click("保存");
+    const tabId = (await loadTabs(ME)).active;
+    const doc = docs.get(tabId)!;
+    const savedTo = readSaved(doc)!.noteId;
+    await type("一つ目\n書き足し");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    await settle();
+    expect(await leftSoHere(tabId, quickKey(doc), savedTo)).toBe(true);
+
+    // Written elsewhere, as a sync brings it in.
+    const elsewhere = new Y.Doc();
+    Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(doc));
+    const before = Y.encodeStateVector(elsewhere);
+    const group = bodyFragment(elsewhere).get(0) as Y.XmlElement;
+    const container = new Y.XmlElement("blockContainer");
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [new Y.XmlText("ほかで書いた行")]);
+    container.insert(0, [paragraph]);
+    group.insert(group.length, [container]);
+    await act(async () => {
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(elsewhere, before), "remote");
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    await settle();
+    expect(extractText(doc)).toContain("ほかで書いた行");
+    expect(await leftSoHere(tabId, quickKey(doc), savedTo)).toBe(false);
   });
 });
 

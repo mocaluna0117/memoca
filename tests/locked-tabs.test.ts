@@ -8,6 +8,7 @@ import { copyQuickBody, imageUrls, quickKey } from "@/lib/quick/body";
 import { newTabId } from "@/lib/quick/draft";
 import { retireLockedTabs } from "@/lib/quick/locked-tabs";
 import { makeTabNote, readSaved, writeSaved } from "@/lib/quick/tabs";
+import { rememberWrittenHere } from "@/lib/quick/written-here";
 import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
 import { createNote } from "@/lib/sync/mutations";
 import { FRAGMENT, extractText } from "@/lib/sync/ydoc";
@@ -114,6 +115,8 @@ test("what was written in the tab after the save goes to the end of the locked n
   (await prepareVault("correct horse battery staple", FAST_ARGON)).adopt();
   const { tabId, noteId, tab } = await savedThenLocked(convex, "検査結果");
   typeParagraph(tab, "あとで書き足した行");
+  // As the quick window keeps it, written here.
+  await rememberWrittenHere(tabId, quickKey(tab), noteId);
   await flushDoc(tabId);
   await releaseDoc(tabId);
 
@@ -140,6 +143,43 @@ test("what was written in the tab after the save goes to the end of the locked n
     updates.filter((update) => update.pushed === 0).every((update) => update.iv !== undefined),
   ).toBe(true);
   expect(convex.callsTo("trash:purge").map((call) => call.args.noteIds)).toEqual([[tabId]]);
+});
+
+test("a tab not as it was last written in here is not added to the locked note, nor deleted: it is left for the device that wrote it", async () => {
+  const convex = server();
+  (await prepareVault("correct horse battery staple", FAST_ARGON)).adopt();
+  const { tabId, noteId, tab } = await savedThenLocked(convex, "検査結果");
+  await rememberWrittenHere(tabId, quickKey(tab), noteId);
+  // Then written in elsewhere (or by whoever can write to the server).
+  typeParagraph(tab, "ほかで書かれた行");
+  await flushDoc(tabId);
+  await releaseDoc(tabId);
+
+  later();
+  expect(await retireLockedTabs(convex.client)).toBe(0);
+  expect(await withDetachedDoc(noteId, (doc) => extractText(doc))).toBe("検査結果");
+  expect(convex.callsTo("trash:purge")).toHaveLength(0);
+  expect((await db().notes.get(tabId))!.deletedAt).toBeNull();
+});
+
+test("nor into a note other than the one it was saved to as it was written here", async () => {
+  const convex = server();
+  (await prepareVault("correct horse battery staple", FAST_ARGON)).adopt();
+  const { tabId, noteId, tab } = await savedThenLocked(convex, "検査結果");
+  const other = await savedThenLocked(convex, "別のメモ");
+  await releaseDoc(other.tabId);
+  typeParagraph(tab, "あとで書き足した行");
+  await rememberWrittenHere(tabId, quickKey(tab), noteId);
+  // The tab now says it was saved to another locked note.
+  writeSaved(tab, { ...readSaved(tab)!, noteId: other.noteId });
+  await flushDoc(tabId);
+  await releaseDoc(tabId);
+
+  later();
+  await retireLockedTabs(convex.client);
+  expect(await withDetachedDoc(other.noteId, (doc) => extractText(doc))).toBe("別のメモ");
+  expect(await withDetachedDoc(noteId, (doc) => extractText(doc))).toBe("検査結果");
+  expect((await db().notes.get(tabId))!.deletedAt).toBeNull();
 });
 
 test("with the vault closed, a tab with something not saved in it is left for when it opens", async () => {
