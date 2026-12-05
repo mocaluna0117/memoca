@@ -4,6 +4,7 @@ import { ASK_MS, FILE_MS, timeoutSignal, within } from "@/lib/time-limit";
 import type { ConvexReactClient } from "convex/react";
 import * as Y from "yjs";
 import { api } from "@convex/_generated/api";
+import type { Id } from "@convex/_generated/dataModel";
 import { toArrayBuffer } from "@/lib/bytes";
 import { snapshotArg, uploadBytes } from "@/lib/sync/snapshot-upload";
 import { ctx } from "@/lib/crypto/context";
@@ -242,8 +243,10 @@ async function unlockOnce(client: ConvexReactClient, noteId: string): Promise<Lo
   const text = await withDetachedDoc(noteId, (doc) => extractText(doc));
 
   const attachments = await database.attachments.where("noteId").equals(noteId).toArray();
-  const swaps: Record<string, unknown>[] = [];
-
+  // Every file read and opened first, and only then any sent: one that could
+  // not be fetched, after others had gone up decrypted, left those in storage
+  // with the note still locked.
+  const opened: { attachmentId: string; plain: Uint8Array; meta: { name: string; mime: string } }[] = [];
   for (const attachment of attachments) {
     if (attachment.status !== "committed" || !attachment.locked) continue;
     if (!attachment.wrappedKey || !attachment.contentIv) continue;
@@ -275,27 +278,45 @@ async function unlockOnce(client: ConvexReactClient, noteId: string): Promise<Lo
       );
       meta = JSON.parse(new TextDecoder().decode(raw)) as typeof meta;
     }
-
-    const storageId = await uploadBytes(client, plain, meta.mime);
-    swaps.push({
-      attachmentId: attachment.attachmentId,
-      storageId,
-      bytes: plain.byteLength,
-      name: meta.name,
-      mime: meta.mime,
-    });
+    opened.push({ attachmentId: attachment.attachmentId, plain, meta });
   }
 
-  const result = await client.mutation(api.vault.unlockNote, {
-    noteId,
-    keyEpoch: epoch,
-    coversThroughSeq: note.lastUpdateSeq,
-    title,
-    preview: firstLine(text, 160),
-    snapshot: (await snapshotArg(client, merged)) as never,
-    attachments: swaps as never,
-    ts: unlockTs,
-  });
+  // What goes up decrypted is let go of if the unlock never reaches the
+  // server (one it refuses, it lets go of itself): not left in storage, in
+  // plaintext, with the note still locked.
+  const uploaded: Id<"_storage">[] = [];
+  let result: { status: string; reason?: string };
+  try {
+    const swaps: Record<string, unknown>[] = [];
+    for (const { attachmentId, plain, meta } of opened) {
+      const storageId = await uploadBytes(client, plain, meta.mime);
+      uploaded.push(storageId);
+      swaps.push({
+        attachmentId,
+        storageId,
+        bytes: plain.byteLength,
+        name: meta.name,
+        mime: meta.mime,
+      });
+    }
+    const snapshot = await snapshotArg(client, merged);
+    if (snapshot.storageId) uploaded.push(snapshot.storageId);
+    result = await client.mutation(api.vault.unlockNote, {
+      noteId,
+      keyEpoch: epoch,
+      coversThroughSeq: note.lastUpdateSeq,
+      title,
+      preview: firstLine(text, 160),
+      snapshot: snapshot as never,
+      attachments: swaps as never,
+      ts: unlockTs,
+    });
+  } catch (error) {
+    if (uploaded.length > 0) {
+      await client.mutation(api.notes.discardUploads, { storageIds: uploaded }).catch(() => undefined);
+    }
+    throw error;
+  }
   if (result.status !== "ok") return { status: "failed", reason: result.reason ?? "" };
 
   await database.snapshots.put({

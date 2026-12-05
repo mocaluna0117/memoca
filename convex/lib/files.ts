@@ -52,3 +52,26 @@ export async function uploadedSize(
   if (version) return null;
   return file.size;
 }
+
+/** What a write that can be refused says: why, when it is. */
+export type WriteOutcome = { status: "ok" | "rejected"; reason?: string };
+
+/** The most uploads one refused write lets go of: as many as one may carry. */
+const MAX_DROPPED = 300;
+
+/**
+ * Lets go of the uploads a write was given that did not take them: those
+ * nothing holds (uploadedSize), the rest left alone. A refused unlock's are
+ * the note's body and files decrypted, which must not stay in storage while
+ * the note stays locked; any other's are of no use to anyone.
+ */
+export async function dropUploads(
+  ctx: MutationCtx,
+  storageIds: readonly (Id<"_storage"> | undefined | null)[],
+): Promise<void> {
+  const ids = new Set<Id<"_storage">>();
+  for (const id of storageIds) if (id) ids.add(id);
+  for (const id of [...ids].slice(0, MAX_DROPPED)) {
+    if ((await uploadedSize(ctx, id)) !== null) await ctx.storage.delete(id);
+  }
+}

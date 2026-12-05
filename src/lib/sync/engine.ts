@@ -1567,12 +1567,26 @@ export class SyncEngine {
     // uploaded as: sent inline whatever its size, the server refused every
     // snapshot of a long note, which was never compacted then.
     const { snapshotArg } = await import("./snapshot-upload");
-    const result = await this.client.mutation(api.notes.compact, {
-      noteId,
-      keyEpoch: note.keyEpoch,
-      coversThroughSeq: note.lastUpdateSeq,
-      ...(await snapshotArg(this.client, payload, iv)),
-    });
+    const snapshot = await snapshotArg(this.client, payload, iv);
+    let result: { status: string };
+    try {
+      result = await this.client.mutation(api.notes.compact, {
+        noteId,
+        keyEpoch: note.keyEpoch,
+        coversThroughSeq: note.lastUpdateSeq,
+        ...snapshot,
+      });
+    } catch (error) {
+      // Uploaded, never taken (one refused, the server lets go of itself):
+      // not left in storage, where a note locked meanwhile elsewhere would
+      // have had it in plaintext.
+      if (snapshot.storageId) {
+        await this.client
+          .mutation(api.notes.discardUploads, { storageIds: [snapshot.storageId] })
+          .catch(() => undefined);
+      }
+      throw error;
+    }
     if (result.status !== "ok") return false;
 
     // Mirror the server locally so the snapshot header that arrives next does

@@ -572,6 +572,70 @@ describe("note locks", () => {
     expect(result).toMatchObject({ status: "rejected", reason: "lockMismatch" });
   });
 
+  test("a refused unlock or snapshot lets go of what was uploaded for it, and leaves a file in use alone", async () => {
+    const t = setup();
+    await seedUser(t, AUTH_A);
+    const as = t.withIdentity({ subject: AUTH_A });
+    await pushNote(as, "locked");
+    expect(await as.mutation(api.vault.lockNote, lockArgs("locked"))).toEqual({ status: "ok" });
+    const stored = (text: string) => t.run((ctx) => ctx.storage.store(new Blob([text])));
+    const left = (id: Id<"_storage">) => t.run(async (ctx) => (await ctx.storage.get(id)) !== null);
+
+    // An unlock's uploads are the note decrypted: refused ("behind"), they go.
+    const body = await stored("the note, decrypted");
+    const file = await stored("its picture, decrypted");
+    expect(
+      await as.mutation(api.vault.unlockNote, {
+        noteId: "locked",
+        keyEpoch: 2,
+        coversThroughSeq: 99,
+        title: "t",
+        preview: null,
+        snapshot: { storageId: body, size: 19 },
+        attachments: [{ attachmentId: "a", storageId: file, bytes: 22, name: "p.jpg", mime: "image/jpeg" }],
+        ts: stamp(3000),
+      }),
+    ).toEqual({ status: "rejected", reason: "behind" });
+    expect([await left(body), await left(file)]).toEqual([false, false]);
+
+    // A plaintext snapshot that lost the race with the lock goes too.
+    const late = await stored("the note, before it was locked");
+    expect(
+      await as.mutation(api.notes.compact, { noteId: "locked", keyEpoch: 0, coversThroughSeq: 0, storageId: late, size: 10 }),
+    ).toEqual({ status: "rejected", reason: "epochMismatch" });
+    expect(await left(late)).toBe(false);
+
+    // A file a note holds is not let go of, whoever names it.
+    const kept = await stored("held");
+    await t.run(async (ctx) => {
+      const snapshot = await ctx.db.query("noteSnapshots").first();
+      await ctx.db.patch(snapshot!._id, { storageId: kept });
+    });
+    expect(
+      await as.mutation(api.notes.compact, { noteId: "locked", keyEpoch: 0, coversThroughSeq: 0, storageId: kept, size: 4 }),
+    ).toEqual({ status: "rejected", reason: "epochMismatch" });
+    expect(await left(kept)).toBe(true);
+  });
+
+  test("uploads for a write that never arrived are let go of when asked, those in use left alone", async () => {
+    const t = setup();
+    await seedUser(t, AUTH_A);
+    const as = t.withIdentity({ subject: AUTH_A });
+    await pushNote(as, "locked");
+    await as.mutation(api.vault.lockNote, lockArgs("locked"));
+    const stray = await t.run((ctx) => ctx.storage.store(new Blob(["decrypted, never sent on"])));
+    const kept = await t.run(async (ctx) => {
+      const id = await ctx.storage.store(new Blob(["held"]));
+      const snapshot = await ctx.db.query("noteSnapshots").first();
+      await ctx.db.patch(snapshot!._id, { storageId: id });
+      return id;
+    });
+    await as.mutation(api.notes.discardUploads, { storageIds: [stray, kept] });
+    const left = await t.run(async (ctx) => [(await ctx.storage.get(stray)) !== null, (await ctx.storage.get(kept)) !== null]);
+    expect(left).toEqual([false, true]);
+    await expect(t.mutation(api.notes.discardUploads, { storageIds: [kept] })).rejects.toThrow();
+  });
+
   test("a note created locked, pinned before it was sent, comes with its place", async () => {
     const t = setup();
     await seedUser(t, AUTH_A);

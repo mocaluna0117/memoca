@@ -7,7 +7,7 @@ import {
   REPLACE_BODY_LIMIT,
   SNAPSHOT_INLINE_LIMIT,
 } from "./lib/constants";
-import { uploadedSize } from "./lib/files";
+import { type WriteOutcome, dropUploads, uploadedSize } from "./lib/files";
 import { systemOf } from "./lib/folders";
 import { isNewer } from "./lib/hlc";
 import { withinLimits } from "./lib/limits";
@@ -474,37 +474,35 @@ export const lockNote = mutation({
     /** Locked by hand, or as part of a folder. Older clients send nothing. */
     origin: v.optional(v.union(v.literal("note"), v.literal("folder"))),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<WriteOutcome> => {
     const user = await requireUser(ctx);
+    // Refused, it lets go of what was uploaded for it: an unlock's are the
+    // note's body and files in plaintext, not to stay while the note is locked.
+    const refuse = async (reason: string) => {
+      await dropUploads(ctx, [args.snapshot.storageId, ...args.attachments.map((a) => a.storageId)]);
+      return { status: "rejected" as const, reason };
+    };
     await spend(ctx, "noteBytes", user._id, args.snapshot.payload?.byteLength ?? 0);
-    if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
+    if (!withinLimits(args)) return refuse("tooLong");
     const note = await ctx.db
       .query("notes")
       .withIndex("by_user_note", (q) => q.eq("userId", user._id).eq("noteId", args.noteId))
       .unique();
-    if (!note || note.purged) return { status: "rejected" as const, reason: "unknownNote" };
-    if (note.locked) return { status: "rejected" as const, reason: "alreadyLocked" };
-    if (args.keyEpoch !== note.keyEpoch + 1) {
-      return { status: "rejected" as const, reason: "epochMismatch" };
-    }
-    if (args.coversThroughSeq !== note.lastUpdateSeq) {
-      return { status: "rejected" as const, reason: "behind" };
-    }
+    if (!note || note.purged) return refuse("unknownNote");
+    if (note.locked) return refuse("alreadyLocked");
+    if (args.keyEpoch !== note.keyEpoch + 1) return refuse("epochMismatch");
+    if (args.coversThroughSeq !== note.lastUpdateSeq) return refuse("behind");
     // The title sent is the one this device had when it asked. One renamed
     // since, by a newer stamp, would be put back, and the stamp with it, and
     // the device that renamed it would keep its name and never say it again.
-    if (isNewer(note.ts.title, args.ts)) {
-      return { status: "rejected" as const, reason: "titleChanged" };
-    }
-    if (!args.snapshot.iv) return { status: "rejected" as const, reason: "missingIv" };
+    if (isNewer(note.ts.title, args.ts)) return refuse("titleChanged");
+    if (!args.snapshot.iv) return refuse("missingIv");
     if (args.snapshot.payload && args.snapshot.payload.byteLength > SNAPSHOT_INLINE_LIMIT) {
-      return { status: "rejected" as const, reason: "snapshotTooLargeInline" };
+      return refuse("snapshotTooLargeInline");
     }
     // Checked before anything is written: a lock that would leave plaintext
     // behind is refused whole, and the client fixes the cause and retries.
-    if (await tooManyUpdates(ctx, user._id, args.noteId)) {
-      return { status: "rejected" as const, reason: "compactFirst" };
-    }
+    if (await tooManyUpdates(ctx, user._id, args.noteId)) return refuse("compactFirst");
     const leftover = await plaintextAttachmentsLeft(
       ctx,
       user._id,
@@ -512,12 +510,12 @@ export const lockNote = mutation({
       new Set(args.attachments.map((a) => a.attachmentId)),
       Date.now(),
     );
-    if (leftover) return { status: "rejected" as const, reason: leftover };
+    if (leftover) return refuse(leftover);
     const sized = await measured(ctx, args.snapshot, args.attachments);
-    if (sized === "missingUpload") return { status: "rejected" as const, reason: sized };
+    if (sized === "missingUpload") return refuse(sized);
     const growth = await swapGrowth(ctx, user._id, args.noteId, sized.swaps);
     if (exceedsQuota(user, sized.snapshot.size - note.bodyBytes + growth)) {
-      return { status: "rejected" as const, reason: "quotaExceeded" };
+      return refuse("quotaExceeded");
     }
 
     const seq = await openSeq(ctx, user._id);
@@ -577,37 +575,35 @@ export const unlockNote = mutation({
     attachments: attachmentSwapV,
     ts: stampV,
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<WriteOutcome> => {
     const user = await requireUser(ctx);
+    // Refused, it lets go of what was uploaded for it: an unlock's are the
+    // note's body and files in plaintext, not to stay while the note is locked.
+    const refuse = async (reason: string) => {
+      await dropUploads(ctx, [args.snapshot.storageId, ...args.attachments.map((a) => a.storageId)]);
+      return { status: "rejected" as const, reason };
+    };
     await spend(ctx, "noteBytes", user._id, args.snapshot.payload?.byteLength ?? 0);
-    if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
+    if (!withinLimits(args)) return refuse("tooLong");
     const note = await ctx.db
       .query("notes")
       .withIndex("by_user_note", (q) => q.eq("userId", user._id).eq("noteId", args.noteId))
       .unique();
-    if (!note || note.purged) return { status: "rejected" as const, reason: "unknownNote" };
-    if (!note.locked) return { status: "rejected" as const, reason: "notLocked" };
-    if (args.keyEpoch !== note.keyEpoch + 1) {
-      return { status: "rejected" as const, reason: "epochMismatch" };
-    }
-    if (args.coversThroughSeq !== note.lastUpdateSeq) {
-      return { status: "rejected" as const, reason: "behind" };
-    }
+    if (!note || note.purged) return refuse("unknownNote");
+    if (!note.locked) return refuse("notLocked");
+    if (args.keyEpoch !== note.keyEpoch + 1) return refuse("epochMismatch");
+    if (args.coversThroughSeq !== note.lastUpdateSeq) return refuse("behind");
     // The title sent is the one this device had when it asked. One renamed
     // since, by a newer stamp, would be put back, and the stamp with it, and
     // the device that renamed it would keep its name and never say it again.
-    if (isNewer(note.ts.title, args.ts)) {
-      return { status: "rejected" as const, reason: "titleChanged" };
-    }
-    if (args.snapshot.iv) return { status: "rejected" as const, reason: "unexpectedIv" };
-    if (await tooManyUpdates(ctx, user._id, args.noteId)) {
-      return { status: "rejected" as const, reason: "compactFirst" };
-    }
+    if (isNewer(note.ts.title, args.ts)) return refuse("titleChanged");
+    if (args.snapshot.iv) return refuse("unexpectedIv");
+    if (await tooManyUpdates(ctx, user._id, args.noteId)) return refuse("compactFirst");
     const sized = await measured(ctx, args.snapshot, args.attachments);
-    if (sized === "missingUpload") return { status: "rejected" as const, reason: sized };
+    if (sized === "missingUpload") return refuse(sized);
     const growth = await swapGrowth(ctx, user._id, args.noteId, sized.swaps);
     if (exceedsQuota(user, sized.snapshot.size - note.bodyBytes + growth)) {
-      return { status: "rejected" as const, reason: "quotaExceeded" };
+      return refuse("quotaExceeded");
     }
 
     const seq = await openSeq(ctx, user._id);

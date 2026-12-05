@@ -9,7 +9,7 @@ import {
   query,
 } from "./_generated/server";
 import { PULL_BYTE_BUDGET, SNAPSHOT_INLINE_LIMIT } from "./lib/constants";
-import { uploadedSize } from "./lib/files";
+import { type WriteOutcome, dropUploads, uploadedSize } from "./lib/files";
 import { withinLimits } from "./lib/limits";
 import { exceedsQuota } from "./lib/quota";
 import { openSeq } from "./lib/seq";
@@ -141,6 +141,21 @@ export const snapshotUploadUrl = mutation({
 });
 
 /**
+ * Lets go of uploads made for a write that never reached the server (the
+ * connection dropped, the device was told to wait): those nothing holds,
+ * the rest left alone (lib/files dropUploads). Without it an unlock cut
+ * short left the note's files decrypted in storage until the weekly sweep.
+ */
+export const discardUploads = mutation({
+  args: { storageIds: v.array(v.id("_storage")) },
+  handler: async (ctx, { storageIds }) => {
+    await requireUser(ctx);
+    await dropUploads(ctx, storageIds);
+    return null;
+  },
+});
+
+/**
  * Replaces a note's accumulated Yjs updates with a single merged snapshot.
  *
  * Only a client can do this, because a locked note's updates are ciphertext the
@@ -164,39 +179,31 @@ export const compact = mutation({
      */
     referenced: v.optional(v.array(v.string())),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<WriteOutcome> => {
     const user = await requireUser(ctx);
+    // Refused, it lets go of the snapshot uploaded for it: one made before a
+    // lock elsewhere is the note in plaintext, not to stay once it is locked.
+    const refuse = async (reason: string) => {
+      await dropUploads(ctx, [args.storageId]);
+      return { status: "rejected" as const, reason };
+    };
     await spend(ctx, "noteBytes", user._id, args.payload?.byteLength ?? 0);
-    if (!withinLimits(args)) return { status: "rejected" as const, reason: "tooLong" };
+    if (!withinLimits(args)) return refuse("tooLong");
     const note = await findNote(ctx, user._id, args.noteId);
-    if (!note || note.purged) {
-      return { status: "rejected" as const, reason: "unknownNote" };
-    }
-    if (note.keyEpoch !== args.keyEpoch) {
-      return { status: "rejected" as const, reason: "epochMismatch" };
-    }
-    if (args.coversThroughSeq !== note.lastUpdateSeq) {
-      return { status: "rejected" as const, reason: "behind" };
-    }
-    if (note.locked && !args.iv) {
-      return { status: "rejected" as const, reason: "plaintextIntoLockedNote" };
-    }
-    if (!args.payload && !args.storageId) {
-      return { status: "rejected" as const, reason: "emptySnapshot" };
-    }
+    if (!note || note.purged) return refuse("unknownNote");
+    if (note.keyEpoch !== args.keyEpoch) return refuse("epochMismatch");
+    if (args.coversThroughSeq !== note.lastUpdateSeq) return refuse("behind");
+    if (note.locked && !args.iv) return refuse("plaintextIntoLockedNote");
+    if (!args.payload && !args.storageId) return refuse("emptySnapshot");
     if (args.payload && args.payload.byteLength > SNAPSHOT_INLINE_LIMIT) {
-      return { status: "rejected" as const, reason: "snapshotTooLargeInline" };
+      return refuse("snapshotTooLargeInline");
     }
     // The size counted against the quota is the snapshot's own, not the one given.
     const size = args.storageId
       ? await uploadedSize(ctx, args.storageId)
       : (args.payload?.byteLength ?? null);
-    if (size === null) return { status: "rejected" as const, reason: "missingUpload" };
-    if (exceedsQuota(user, size - note.bodyBytes)) {
-      // Not this snapshot's to keep, and nothing else holds it (uploadedSize).
-      if (args.storageId) await ctx.storage.delete(args.storageId);
-      return { status: "rejected" as const, reason: "quotaExceeded" };
-    }
+    if (size === null) return refuse("missingUpload");
+    if (exceedsQuota(user, size - note.bodyBytes)) return refuse("quotaExceeded");
 
     const seq = await openSeq(ctx, user._id);
     const now = Date.now();
