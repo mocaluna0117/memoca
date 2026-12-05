@@ -40,6 +40,6 @@ export async function leftSoHere(tabId: string, key: string, savedTo: string): P
 export async function forgetWrittenHere(tabId: string): Promise<void> {
   const written = await all();
   if (!(tabId in written)) return;
-  const { [tabId]: _gone, ...rest } = written;
-  await setMeta(META.quickWrittenHere, rest);
+  delete written[tabId];
+  await setMeta(META.quickWrittenHere, written);
 }
