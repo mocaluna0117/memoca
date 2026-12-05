@@ -100,28 +100,24 @@ export async function provenUnlock(row: RemoteNote): Promise<boolean> {
  * Of a batch's note rows, those that would take the lock off a note this
  * device holds locked, and are not to be taken: neither `taken` (proven
  * already, or said by the person to be theirs) nor proven by this vault.
- * Read before the batch's transaction: a proof is opened with the vault,
- * which is not done inside one.
+ * Each with whether it was checked, the vault open: if so, the note asks at
+ * once. Read before the batch's transaction: a proof is opened with the
+ * vault, which is not done inside one. (A row under the id of a locked note
+ * deleted here is held inside it: see lockMarks.)
  */
 export async function unlocksToHold(
   rows: readonly RemoteNote[],
   taken: ReadonlySet<string>,
-): Promise<Set<string>> {
-  const hold = new Set<string>();
-  let marks: Record<string, number> | undefined;
+): Promise<Map<string, boolean>> {
+  const hold = new Map<string, boolean>();
+  if (TAKE_UNPROVEN_UNLOCKS) return hold;
   for (const row of rows) {
     if (row.purged || row.locked || taken.has(row.noteId)) continue;
     const local = await db().notes.get(row.noteId);
-    if (!local) {
-      // A note deleted here while locked, made again: not the note.
-      marks ??= await lockMarks();
-      if (marks[row.noteId] !== undefined) hold.add(row.noteId);
-      continue;
-    }
-    if (TAKE_UNPROVEN_UNLOCKS) continue;
-    if (!local.locked || row.keyEpoch <= local.keyEpoch) continue;
+    if (!local?.locked || row.keyEpoch <= local.keyEpoch) continue;
+    const checked = vault.isUnlocked;
     if (await provenUnlock(row)) continue;
-    hold.add(row.noteId);
+    hold.set(row.noteId, checked);
   }
   return hold;
 }
@@ -198,6 +194,12 @@ export async function takeHeldUnlock(
 ): Promise<boolean> {
   const entry = (await heldUnlocks())[noteId];
   if (!entry) return false;
+  // Only over the note held locked here, at an epoch the unlock is past.
+  const local = await db().notes.get(noteId);
+  if (!local?.locked || local.keyEpoch >= entry.row.keyEpoch) {
+    await letGoHeld([noteId]);
+    return false;
+  }
   await take([entry.row]);
   return true;
 }

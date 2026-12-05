@@ -12,6 +12,7 @@ import {
   heldUnlocks,
   holdUnlock,
   letGoHeld,
+  lockMarks,
   markDeletedLocked,
   unlocksToHold,
 } from "@/lib/vault/unlock-proof";
@@ -172,6 +173,8 @@ export async function applyBatch(
   // and the note left as it is. Checked before the transaction, which
   // opening a proof with the vault would end.
   const hold = await unlocksToHold(batch.notes, taken);
+  // Locked notes deleted here (vault/unlock-proof lockMarks): read when first needed, and again after a purge.
+  let marks: Record<string, number> | undefined;
   const needBodies = new Set<string>();
   const renamed: string[] = [];
   const reload = new Set<string>();
@@ -208,6 +211,7 @@ export async function applyBatch(
       for (const remote of batch.notes) {
         if (remote.purged) {
           await markDeletedLocked([await database.notes.get(remote.noteId)]);
+          marks = undefined;
           await database.notes.delete(remote.noteId);
           await database.updates.where("noteId").equals(remote.noteId).delete();
           await database.snapshots.delete(remote.noteId);
@@ -220,10 +224,19 @@ export async function applyBatch(
         }
         if (hold.has(remote.noteId)) {
           // Nothing of it taken: not the unlock, nor what came with it.
-          await holdUnlock(remote);
+          await holdUnlock(remote, hold.get(remote.noteId));
           continue;
         }
         const local = await database.notes.get(remote.noteId);
+        if (!local && !remote.locked && !taken.has(remote.noteId)) {
+          // Under the id of a locked note deleted here, a purge of it in
+          // this very batch included: not the note, and not made one.
+          marks ??= await lockMarks();
+          if (marks[remote.noteId] !== undefined) {
+            await holdUnlock(remote);
+            continue;
+          }
+        }
         const merged = local ? mergeNote(local, remote) : toNote(remote);
         await database.notes.put(merged);
         // An unlock held from before, which the note has moved past (locked
