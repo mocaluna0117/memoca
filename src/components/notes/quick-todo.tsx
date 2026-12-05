@@ -52,6 +52,7 @@ import { joinTodoLists } from "@/lib/quick/todo-repair";
 import { acquireDoc, flushDoc, releaseDoc } from "@/lib/sync/docs";
 import { ORIGIN, bodyFragment } from "@/lib/sync/ydoc";
 import { cn } from "@/lib/utils";
+import { useCarriedFiles } from "@/components/editor/carried-files";
 
 /**
  * BlockNote's shortcuts that make a line something other than a Todo's
@@ -136,6 +137,8 @@ export function TodoCapture({
   const engine = useSyncEngine();
   // Its reminders sent as it is changed here.
   useSendReminders(loaded?.doc ?? null, noteId);
+  // A file of a locked note pasted in from it may be copied (carried-files).
+  useCarriedFiles();
 
   useEffect(() => {
     // Let go of exactly once, as the note editor does (see NoteEditor).
@@ -302,6 +305,8 @@ export function TodoCapture({
 
       <div
         data-quick-pane=""
+        // Which note a copy or a paste is made in (carried-files).
+        data-memoca-note={noteId ?? undefined}
         className={cn("min-h-0 flex-1 overflow-y-auto", !windowed && "overscroll-contain")}
         onMouseDown={(event) => {
           if (event.target !== event.currentTarget) return;

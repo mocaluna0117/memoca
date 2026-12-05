@@ -74,7 +74,7 @@ const file = (attachmentId: string, noteId: string, over: Partial<Attachment> = 
   ...over,
 });
 
-const NONE = { copied: 0, pending: 0, tooLarge: 0, readable: 0 };
+const NONE = { copied: 0, pending: 0, tooLarge: 0, readable: 0, unconfirmed: 0 };
 
 function imageBlock(group: Y.XmlElement, url: string) {
   const container = new Y.XmlElement("blockContainer");

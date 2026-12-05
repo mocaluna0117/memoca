@@ -8,11 +8,12 @@ import { prepareVault, vault } from "@/lib/crypto/vault";
 import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { flushUploads, refFor, revokeResolvedUrls } from "@/lib/media/attachments";
-import { forgetRelockState, plainCopies } from "@/lib/media/relock-copies";
+import { forgetRelockState, plainCopies, unconfirmedFiles } from "@/lib/media/relock-copies";
 import { acquireDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
 import { createFolder, createNote } from "@/lib/sync/mutations";
 import { FRAGMENT, attachmentRefs } from "@/lib/sync/ydoc";
 import { plainCopiedFiles, repairLocks } from "@/lib/vault/reconcile";
+import { consentToPlainCopies, plainCopyConsented, refsIn } from "@/lib/vault/plain-consent";
 import type { Attachment, Note } from "@/lib/types";
 import { fakeConvex } from "./helpers/fake-convex";
 import { FAST_ARGON, seedInbox, zero } from "./helpers/seed";
@@ -69,7 +70,7 @@ const file = (
   ...over,
 });
 
-const NONE = { copied: 0, pending: 0, tooLarge: 0, readable: 0 };
+const NONE = { copied: 0, pending: 0, tooLarge: 0, readable: 0, unconfirmed: 0 };
 
 /** What the server stores for each encrypted file, by the URL storage serves it at. */
 const storage = new Map<string, ArrayBuffer>();
@@ -193,6 +194,8 @@ describe("giving a note that is not locked its own copy of an encrypted file", (
     await db().notes.bulkPut([note("a", { locked: true }), note("b")]);
     await sealedFile("fromA", "a");
     await writeBody("b", [refFor("fromA")]);
+    // Pasted here (see plain-consent).
+    await consentToPlainCopies("b", ["fromA"]);
     serveFiles();
   });
 
@@ -336,6 +339,41 @@ describe("giving a note that is not locked its own copy of an encrypted file", (
     expect(await refsOf("b")).toEqual(["fromA"]);
   });
 
+  test("no copy of a file nobody here put in the note: nothing read or staged, and the note asks", async () => {
+    // Said to show it by whoever wrote to the note's document: the server, say.
+    await db().notes.put(note("d"));
+    await writeBody("d", [refFor("fromA")]);
+    expect(await plainCopies(server.client, "d")).toEqual({ ...NONE, unconfirmed: 1 });
+    expect(await refsOf("d")).toEqual(["fromA"]);
+    expect(await db().pendingUploads.count()).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(server.callsTo("attachments:urls")).toHaveLength(0);
+    // The name sealed with the file, for the note to ask with.
+    expect(await unconfirmedFiles("d")).toEqual([{ attachmentId: "fromA", name: "a.webp" }]);
+
+    // Said yes to in the note: copied.
+    await consentToPlainCopies("d", ["fromA"]);
+    expect(await unconfirmedFiles("d")).toEqual([]);
+    expect(await plainCopies(server.client, "d")).toEqual({ ...NONE, copied: 1 });
+    // A yes is for the note it was said in only.
+    expect(await plainCopyConsented("b", "fromA")).toBe(true);
+    expect(await plainCopyConsented("c", "fromA")).toBe(false);
+  });
+
+  test("the files pasted or dropped in are read from every kind of data but files", () => {
+    const data = {
+      types: ["text/html", "blocknote/html", "Files"],
+      getData: (type: string) =>
+        ({
+          "text/html": `<img src="${refFor("one")}"><img src="${refFor("one")}">`,
+          "blocknote/html": `<div data-url="${refFor("two_2-x")}"></div>`,
+          Files: refFor("never"),
+        })[type] ?? "",
+    } as unknown as DataTransfer;
+    expect(refsIn(data).sort()).toEqual(["one", "two_2-x"]);
+    expect(refsIn(null)).toEqual([]);
+  });
+
   test("a copy that would not fit the allowance is not made, and nothing is downloaded", async () => {
     // 24 bytes of plaintext: nothing is added for encryption.
     const tight = await plainCopies(server.client, "b", {
@@ -431,6 +469,7 @@ describe("the repair pass over notes that are not locked", () => {
   test("copies into a note that is not open, and reads nothing again while nothing changes", async () => {
     const plain = await createNote({ folderId: null });
     await writeBody(plain, [refFor("fromA")]);
+    await consentToPlainCopies(plain, ["fromA"]);
     expect(await plainCopiedFiles(server.client)).toEqual({ copied: 1, tooLarge: 0 });
     expect(await refsOf(plain)).not.toContain("fromA");
 
@@ -445,6 +484,7 @@ describe("the repair pass over notes that are not locked", () => {
     await db().attachments.put(file("fromC", "c"));
     const plain = await createNote({ folderId: null });
     await writeBody(plain, [refFor("fromC")]);
+    await consentToPlainCopies(plain, ["fromC"]);
     expect(await plainCopiedFiles(server.client)).toEqual({ copied: 0, tooLarge: 0 });
 
     // Note c is locked, and its file sealed where it is.
@@ -452,6 +492,16 @@ describe("the repair pass over notes that are not locked", () => {
     await sealedFile("fromC", "c");
     expect(await plainCopiedFiles(server.client)).toEqual({ copied: 1, tooLarge: 0 });
     expect(await refsOf(plain)).not.toContain("fromC");
+  });
+
+  test("copies nothing for a file nobody here put in the note", async () => {
+    const plain = await createNote({ folderId: null });
+    await writeBody(plain, [refFor("fromA")]);
+    expect(await plainCopiedFiles(server.client)).toEqual({ copied: 0, tooLarge: 0 });
+    expect(await repairLocks(server.client, null)).toMatchObject({ plainCopies: 0 });
+    expect(await refsOf(plain)).toEqual(["fromA"]);
+    expect(await db().pendingUploads.count()).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   test("does nothing with the vault closed", async () => {
@@ -465,6 +515,7 @@ describe("the repair pass over notes that are not locked", () => {
   test("is part of every repair, and reports copies that do not fit", async () => {
     const plain = await createNote({ folderId: null });
     await writeBody(plain, [refFor("fromA")]);
+    await consentToPlainCopies(plain, ["fromA"]);
     await setMeta(META.profile, { quotaBytes: 10, usedBytes: 0, reservedBytes: 0 });
     expect(await repairLocks(server.client, null)).toMatchObject({
       plainCopies: 0,

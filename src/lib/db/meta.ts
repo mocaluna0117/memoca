@@ -35,6 +35,13 @@ export const META = {
   deviceUnlock: "deviceUnlock",
   /** When the desktop app's offer of that was last declined here. */
   deviceUnlockOfferAt: "deviceUnlockOfferAt",
+  /**
+   * Files kept encrypted that a note not locked may be given a plaintext copy
+   * of, as someone here said so (vault/plain-consent.ts): never synced.
+   */
+  plainConsent: "plainConsent",
+  /** The note the last copy, cut or drag here was made in, and when (vault/plain-consent.ts). */
+  plainCarried: "plainCarried",
   /** Locked notes this device has sealed again for the server, by key epoch (reconcile.ts). */
   resealed: "resealed",
   /** A folder unlock this device has not finished, to resume on next open. */

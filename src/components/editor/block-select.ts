@@ -19,6 +19,8 @@ import {
   shownOn,
 } from "@/components/editor/select-media";
 import { clipboardFor } from "@/components/editor/toggles";
+import { noteOf } from "@/components/editor/carried-files";
+import { noteCopiedFrom } from "@/lib/vault/plain-consent";
 import { forThisSystem, plainTextBetween } from "@/lib/plain-text";
 
 /**
@@ -347,6 +349,9 @@ export function copyChosen(editor: BlockNoteEditor, view: EditorView, cut = fals
       ])
       .catch(() => {});
   }
+  // Copied from this note, the focus where it may be (the handle's menu):
+  // what it carries is known to come from here (carried-files).
+  void noteCopiedFrom(noteOf(view.dom)).catch(() => {});
   if (cut && view.editable) removeChosen(editor, view);
 }
 

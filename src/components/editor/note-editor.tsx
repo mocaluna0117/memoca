@@ -37,6 +37,7 @@ import {
 import { ImageViewerOnDoubleClick } from "@/components/editor/image-viewer";
 import { MobileBlockToolbar } from "@/components/editor/mobile-block-toolbar";
 import { useRelockCopies } from "@/components/editor/use-relock-copies";
+import { PlainCopyQuestionBar } from "@/components/editor/plain-copy-question";
 import { Skeleton } from "@/components/ui/skeleton";
 import { vault } from "@/lib/crypto/vault";
 import {
@@ -379,7 +380,14 @@ function EditorSurface({
   useEffect(() => {
     editorRef.current = plain;
   }, [plain]);
-  useRelockCopies({ client, noteId, editor: plain, locked, enabled: !readOnly, allowance });
+  const plainCopyQuestion = useRelockCopies({
+    client,
+    noteId,
+    editor: plain,
+    locked,
+    enabled: !readOnly,
+    allowance,
+  });
   const loadImage = useCallback(
     async (url: string) => {
       const id = idFromRef(url);
@@ -405,6 +413,8 @@ function EditorSurface({
 
   return (
     <ImageCrop editor={plain} noteId={noteId} editable={!readOnly}>
+      {/* A file kept encrypted that nobody here put in the note: asked first. */}
+      <PlainCopyQuestionBar question={plainCopyQuestion} />
       {/* ⌘F: finding in the note, over its top as it scrolls. */}
       <FindBar editor={plain} />
       <BlockNoteView
@@ -413,6 +423,8 @@ function EditorSurface({
         theme={resolvedTheme === "dark" ? "dark" : "light"}
         className="memoca-editor min-h-[50vh] py-4"
         data-locked={locked ? "true" : undefined}
+        // Which note a copy or a paste is made in (carried-files).
+        data-memoca-note={noteId}
         formattingToolbar={false}
         slashMenu={false}
         sideMenu={false}

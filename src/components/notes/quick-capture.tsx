@@ -109,6 +109,7 @@ import { createNote, moveNote } from "@/lib/sync/mutations";
 import { bodyFragment, extractText } from "@/lib/sync/ydoc";
 import type { Folder } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useCarriedFiles } from "@/components/editor/carried-files";
 
 /** What the status line says: how the last save went, or why a file was turned away. */
 type Status =
@@ -625,6 +626,8 @@ function Capture({
   const [doc, setDoc] = useState<Y.Doc | null>(null);
   const docRef = useRef<Y.Doc | null>(null);
   const editor = useRef<QuickEditorHandle>(null);
+  // A file of a locked note pasted in from it may be copied (carried-files).
+  useCarriedFiles();
   const syncStatus = useSyncStatusStore();
   const syncEngine = useSyncEngine();
   /** Lines being moved into the Todo: one move at a time. */
@@ -1349,6 +1352,8 @@ function Capture({
       <div
         ref={scroller}
         data-quick-pane=""
+        // Which note a copy or a paste is made in (carried-files).
+        data-memoca-note={noteId}
         // What is written scrolls here, not the page, which the page would
         // then chase. A tap below the last line goes to its end.
         className={cn("min-h-0 flex-1 overflow-y-auto", !windowed && "overscroll-contain")}

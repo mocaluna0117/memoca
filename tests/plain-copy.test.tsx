@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { NodeSelection, TextSelection } from "prosemirror-state";
 import { afterEach, expect, test, vi } from "vitest";
 import { usePlainTextCopy } from "@/components/editor/plain-copy";
+import { refsIn } from "@/lib/vault/plain-consent";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -196,4 +197,33 @@ test("an image alone gives apps that take plain text nothing, not Markdown for i
   const { data } = clip("copy", view.dom);
   expect(data.get("text/html")).toContain("<img");
   expect(data.get("text/plain")).toBe("");
+});
+
+test("what is copied names the files it shows, for a paste to know them by (plain-consent's refsIn)", async () => {
+  const { editor, view } = await setup();
+  editor.replaceBlocks(editor.document, [
+    { type: "paragraph", content: "上" },
+    { type: "image", props: { url: "memoca://att/0190", name: "写真.png" } },
+    { type: "paragraph", content: "下" },
+  ]);
+  const [first, , last] = editor.document;
+  editor.setSelection(first!, last!);
+  const { data } = clip("copy", view.dom);
+  const pasted = {
+    types: [...data.keys()],
+    getData: (type: string) => data.get(type) ?? "",
+  } as unknown as DataTransfer;
+  expect(refsIn(pasted)).toEqual(["0190"]);
+
+  // An image alone too.
+  const group = view.state.doc.firstChild!;
+  const imagePos = 1 + group.child(0).nodeSize;
+  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, imagePos)));
+  const alone = clip("copy", view.dom).data;
+  expect(
+    refsIn({
+      types: [...alone.keys()],
+      getData: (type: string) => alone.get(type) ?? "",
+    } as unknown as DataTransfer),
+  ).toEqual(["0190"]);
 });

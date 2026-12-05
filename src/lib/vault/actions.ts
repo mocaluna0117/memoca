@@ -24,6 +24,7 @@ import {
 import { reloadDoc, withDetachedDoc } from "@/lib/sync/docs";
 import { extractText, firstLine } from "@/lib/sync/ydoc";
 import { noteName } from "@/lib/note-name";
+import { consentToPlainCopies } from "@/lib/vault/plain-consent";
 
 export type LockOutcome =
   /**
@@ -176,6 +177,14 @@ async function lockOnce(
     await purgeLockedBlobs([noteId]);
     if (swaps.length > 0) await purgeMediaCache();
     await reloadDoc(noteId);
+    // A note that is not locked and shows one of the files sealed now may
+    // be given a plaintext copy of it, without asking. Once the note is
+    // locked here too: the server is asked, which may take a while.
+    await allowCopiesElsewhere(
+      client,
+      noteId,
+      swaps.map((swap) => swap.attachmentId as string),
+    ).catch(() => undefined);
     return { status: "ok", copiesLeft: copies.left };
   } finally {
     // Not needed after all: the lock did not go through, or the block went.
@@ -183,6 +192,34 @@ async function lockOnce(
       if (!kept.has(id)) await discardStaged(id).catch(() => {});
     }
   }
+}
+
+/**
+ * Lets the notes that are not locked and show a file a lock on this device
+ * has just sealed be given a plaintext copy of it, here (see plain-consent).
+ * The server held each of them in plaintext until now: a copy gives it
+ * nothing it did not have, whatever it answers about which notes show them.
+ */
+async function allowCopiesElsewhere(
+  client: ConvexReactClient,
+  noteId: string,
+  attachmentIds: string[],
+): Promise<void> {
+  const byNote = new Map<string, string[]>();
+  // As many at a time as the server answers for.
+  for (let at = 0; at < attachmentIds.length; at += 50) {
+    const shown = await within(
+      client.query(api.attachments.usedBy, { attachmentIds: attachmentIds.slice(at, at + 50) }),
+      ASK_MS,
+      "notes showing the files",
+    );
+    for (const [attachmentId, noteIds] of Object.entries(shown)) {
+      for (const other of noteIds) {
+        if (other !== noteId) byNote.set(other, [...(byNote.get(other) ?? []), attachmentId]);
+      }
+    }
+  }
+  for (const [other, ids] of byNote) await consentToPlainCopies(other, ids);
 }
 
 /** The exact inverse of {@link lockNote}. */

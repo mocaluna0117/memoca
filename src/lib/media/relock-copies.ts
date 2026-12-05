@@ -8,6 +8,7 @@ import { db, getMeta, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
 import { attachmentRefs, bodyFragment } from "@/lib/sync/ydoc";
+import { plainCopyConsented } from "@/lib/vault/plain-consent";
 import type { Attachment, Folder, Note } from "@/lib/types";
 import { lockCoverage, needsLock } from "@/lib/vault/model";
 import {
@@ -54,10 +55,15 @@ export type RelockOutcome = {
   tooLarge: number;
   /** Of the files not copied, those the server holds readable. */
   readable: number;
+  /**
+   * Files kept encrypted a note that is not locked shows that nobody here
+   * said it may have a plaintext copy of (vault/plain-consent): the note asks.
+   */
+  unconfirmed: number;
 };
 
-const NONE: RelockOutcome = { copied: 0, pending: 0, tooLarge: 0, readable: 0 };
-const BUSY: RelockOutcome = { copied: 0, pending: 1, tooLarge: 0, readable: 0 };
+const NONE: RelockOutcome = { copied: 0, pending: 0, tooLarge: 0, readable: 0, unconfirmed: 0 };
+const BUSY: RelockOutcome = { copied: 0, pending: 1, tooLarge: 0, readable: 0, unconfirmed: 0 };
 
 /** What encrypting a file adds to it: the GCM tag. */
 const SEAL_OVERHEAD = 16;
@@ -359,6 +365,12 @@ async function planCopies(
       // one only a locked note takes, such as a Word file, is not copied out.
       const meta = plain ? await sealedMeta(row).catch(() => null) : null;
       if (meta && !PLAIN_TYPES.includes(meta.mime)) continue;
+      // Decrypted for this note only as someone here said: the reference may
+      // be one the server wrote (see plain-consent). The note asks.
+      if (plain && !(await plainCopyConsented(noteId, row.attachmentId))) {
+        outcome.unconfirmed += 1;
+        continue;
+      }
       const known = row.mime ?? meta?.mime ?? null;
       // A file only the vault can describe has no known type until it is
       // read, so until then it is held only to the looser limit.
@@ -462,6 +474,32 @@ export async function plainCopies(
     () => copyOnce(client, noteId, opts.allowance ?? null, true),
     () => BUSY,
   );
+}
+
+/**
+ * The files kept encrypted a note that is not locked shows, with their
+ * names, that it would be given a plaintext copy of but for nobody here
+ * having said it may (see plain-consent): for the note to ask. Names are
+ * those sealed with each file, which only the vault can read; none with it
+ * closed.
+ */
+export async function unconfirmedFiles(
+  noteId: string,
+): Promise<{ attachmentId: string; name: string }[]> {
+  if (!vault.isUnlocked) return [];
+  const note = await db().notes.get(noteId);
+  if (!note || note.locked) return [];
+  const ids = await withDetachedDoc(noteId, (doc) => attachmentRefs(doc));
+  const found: { attachmentId: string; name: string }[] = [];
+  for (const file of await foreignFiles(noteId, ids)) {
+    if (!("row" in file) || !file.row.locked) continue;
+    const { row } = file;
+    if (await plainCopyConsented(noteId, row.attachmentId)) continue;
+    const meta = await sealedMeta(row).catch(() => null);
+    if (meta && !PLAIN_TYPES.includes(meta.mime)) continue;
+    found.push({ attachmentId: row.attachmentId, name: meta?.name ?? row.name ?? "file" });
+  }
+  return found;
 }
 
 /**
