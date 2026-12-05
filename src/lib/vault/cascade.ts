@@ -12,6 +12,7 @@ import type { SyncEngine } from "@/lib/sync/engine";
 import { lockNote, unlockNote, uploadsUnderWay } from "./actions";
 import { noteName } from "@/lib/note-name";
 import { dropIntents, intendLocks, lockIntents } from "./lock-intents";
+import { settleHeldUnlock } from "./unlock-proof";
 import { lockCoverage, needsLock, planFolderLock, planFolderUnlock } from "./model";
 
 export type CascadeResult = {
@@ -162,6 +163,12 @@ export async function changeNote(
       return null;
     }
     reason = outcome.reason;
+    if (reason === "notLocked" && direction === "unlock") {
+      // Off already by the server's word, the unlock held here (vault/unlock-proof):
+      // done once it is taken, not while the note is still locked here.
+      const held = await settleHeldUnlock(noteId, engine ? (rows) => engine.takeUnlocks(rows) : null);
+      return held === "held" ? "heldUnlock" : null;
+    }
     if (reason === "alreadyLocked" || reason === "notLocked" || reason === "unknownNote") {
       if (direction === "lock") await dropIntents([noteId]);
       return null;

@@ -363,6 +363,11 @@ export function useLockActions() {
             // Locked, but an image copied in from another note could not be
             // given its own encrypted copy yet: say so, not just "done".
             sayLocked(removing ? "メモのロックを外しました" : "メモをロックしました", report, true);
+          } else if (reason === "heldUnlock") {
+            // Unlocked elsewhere with no proof it was the person's: the note says what to do.
+            toast.error(
+              "このメモは、ほかの端末でロックが外されたと届いていますが、外したのがご自身か確かめられませんでした。メモの上の案内から、受け入れるかどうかを選んでください。",
+            );
           } else if (reason === "behind" || reason === "unsent") {
             toast.error(
               removing

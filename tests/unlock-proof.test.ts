@@ -161,6 +161,46 @@ describe("an unlock from another device", () => {
   });
 });
 
+describe("a locked note deleted here", () => {
+  test("purged, then sent again under its id in plaintext: not taken as a note", async () => {
+    const note = await lockedHere();
+    await applyBatch(
+      batchOf([{ ...note, purged: true, deletedAt: Date.now(), seq: 10 } as RemoteNote]),
+    );
+    expect(await db().notes.get(note.noteId)).toBeUndefined();
+
+    const result = await applyBatch(
+      batchOf([
+        unlocked(note, {
+          purged: false,
+          deletedAt: null,
+          lastUpdateSeq: 0,
+          snapshotSeq: 0,
+          seq: 11,
+        }),
+      ]),
+    );
+    // Before: a new plain note under the id, and an editor still open on
+    // the old one wrote what it held, and what was typed, in plaintext.
+    expect(await db().notes.get(note.noteId)).toBeUndefined();
+    expect(result.needBodies).not.toContain(note.noteId);
+    // Nothing to ask about: there is no note here to take it into.
+    expect(await settleHeldUnlocks(take)).toEqual({ taken: 0, unproven: [] });
+    expect(await heldUnlocks()).toEqual({});
+  });
+
+  test("an unlocked note purged is not marked: one made again under its id is taken", async () => {
+    const folderId = (await db().folders.toCollection().first())!.folderId;
+    const noteId = await createNote({ folderId, title: "買い物" });
+    const note = (await db().notes.get(noteId))!;
+    await applyBatch(
+      batchOf([{ ...note, purged: true, deletedAt: Date.now(), seq: 10 } as RemoteNote]),
+    );
+    await applyBatch(batchOf([{ ...note, title: "買い物", seq: 11 } as RemoteNote]));
+    expect(await db().notes.get(noteId)).toMatchObject({ locked: false });
+  });
+});
+
 describe("an unlock made here", () => {
   test("is sent with a proof this vault opens, for the note and the epoch it is unlocked at", async () => {
     const note = await lockedHere();
@@ -174,5 +214,31 @@ describe("an unlock made here", () => {
     expect(call!.args.keyEpoch).toBe(2);
     expect(await vault.checkUnlockProof(note.noteId, 2, proof)).toBe(true);
     expect(await vault.checkUnlockProof(note.noteId, 3, proof)).toBe(false);
+  });
+
+  test("of a note whose unlock elsewhere is held: done only once that is taken", async () => {
+    const server = fakeConvex({
+      "vault:unlockNote": () => ({ status: "rejected", reason: "notLocked" }),
+      "attachments:urls": () => ({}),
+    });
+    const engine = { takeUnlocks: take, compact: async () => false } as never;
+
+    // No proof: still locked here, so not said to be done; the note asks.
+    const note = await lockedHere();
+    await applyBatch(batchOf([unlocked(note)]));
+    expect(await changeNote(server.client, engine, note.noteId, "unlock", "note")).toBe(
+      "heldUnlock",
+    );
+    expect(await db().notes.get(note.noteId)).toMatchObject({ locked: true, keyEpoch: 1 });
+    expect((await heldUnlocks())[note.noteId]?.checked).toBe(true);
+
+    // Proven (it came with the vault closed): taken, and done.
+    const other = await lockedHere();
+    const proof = await vault.sealUnlockProof(other.noteId, 2);
+    vault.lock();
+    await applyBatch(batchOf([unlocked(other, { unlockProof: proof })]));
+    vault.adopt(await importAesKey(raw));
+    expect(await changeNote(server.client, engine, other.noteId, "unlock", "note")).toBeNull();
+    expect(await db().notes.get(other.noteId)).toMatchObject({ locked: false, keyEpoch: 2 });
   });
 });

@@ -8,7 +8,13 @@ import { ZERO_STAMP, isNewer } from "@/lib/hlc";
 import { purgeMediaCache } from "@/lib/media/media-cache";
 import type { Folder, Note } from "@/lib/types";
 import { dropIntents } from "@/lib/vault/lock-intents";
-import { heldUnlocks, holdUnlock, letGoHeld, unlocksToHold } from "@/lib/vault/unlock-proof";
+import {
+  heldUnlocks,
+  holdUnlock,
+  letGoHeld,
+  markDeletedLocked,
+  unlocksToHold,
+} from "@/lib/vault/unlock-proof";
 
 /** `null` is the signed-out case, which never reaches {@link applyBatch}. */
 export type PullBatch = NonNullable<FunctionReturnType<typeof api.sync.pull>>;
@@ -201,6 +207,7 @@ export async function applyBatch(
 
       for (const remote of batch.notes) {
         if (remote.purged) {
+          await markDeletedLocked([await database.notes.get(remote.noteId)]);
           await database.notes.delete(remote.noteId);
           await database.updates.where("noteId").equals(remote.noteId).delete();
           await database.snapshots.delete(remote.noteId);

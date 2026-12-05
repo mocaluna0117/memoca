@@ -68,17 +68,29 @@ const engines: SyncEngine[] = [];
 
 /** A device that pulls everything once, from a server that has let go of `gone`. */
 async function sync(gone: Set<string>) {
+  let missingAsked = () => {};
+  const askedMissing = new Promise<void>((resolve) => (missingAsked = resolve));
   const server = fakeConvex({
-    "sync:missing": (args) => ({
-      folderIds: (args.folderIds as string[]).filter((id) => gone.has(id)),
-      noteIds: (args.noteIds as string[]).filter((id) => gone.has(id)),
-    }),
-    "sync:push": (args) => ({
-      serverTime: Date.now(),
-      activePeers: 0,
-      shouldCompact: [],
-      results: (args.ops as { opId: string }[]).map((op) => ({ opId: op.opId, status: "ok" })),
-    }),
+    "sync:missing": (args) => {
+      missingAsked();
+      return {
+        folderIds: (args.folderIds as string[]).filter((id) => gone.has(id)),
+        noteIds: (args.noteIds as string[]).filter((id) => gone.has(id)),
+      };
+    },
+    // Answered after the server is asked what it no longer has (or a while),
+    // so that an edit sent is still waiting then: answered first, its note
+    // was no longer one of this device's own, and was let go of, as this
+    // server says it has none of them, on a busy machine.
+    "sync:push": async (args) => {
+      await Promise.race([askedMissing, new Promise((resolve) => setTimeout(resolve, 2000))]);
+      return {
+        serverTime: Date.now(),
+        activePeers: 0,
+        shouldCompact: [],
+        results: (args.ops as { opId: string }[]).map((op) => ({ opId: op.opId, status: "ok" })),
+      };
+    },
   });
   let batch: PullBatch | null = everything;
   const client = {
@@ -136,6 +148,18 @@ describe("folders and notes the server no longer has", () => {
     expect(await db().bodies.get("n-gone")).toBeUndefined();
     expect(asked()[0]!.args.noteIds).not.toContain("n-new");
     expect(asked()[0]!.args.noteIds).not.toContain("n-edited");
+  });
+
+  test("a locked note let go of is marked, so that its id is not taken again in plaintext", async () => {
+    await db().notes.put({ ...note("n-locked", 8), locked: true, keyEpoch: 2 });
+    await setMeta(META.lockIntents, { "n-gone": 0 });
+    await sync(new Set(["n-gone", "n-locked"]));
+
+    await vi.waitFor(async () => expect(await getMeta(META.ghostsChecked, false)).toBe(true), WAIT);
+    expect(await db().notes.get("n-locked")).toBeUndefined();
+    expect(await getMeta(META.lockMarks, {})).toEqual({ "n-locked": 2 });
+    // A lock meant for a note now gone goes with it.
+    expect(await getMeta(META.lockIntents, {})).toEqual({});
   });
 
   test("are asked about once, not on every pull", async () => {

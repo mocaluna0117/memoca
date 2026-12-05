@@ -41,7 +41,7 @@ import { coveringFolderOf, lockCoverage, needsLock } from "@/lib/vault/model";
 import { type LockReport, changeNote } from "@/lib/vault/cascade";
 import { useConvex } from "convex/react";
 import { useSyncEngine } from "@/components/providers/sync-provider";
-import { HeldUnlockBanner } from "@/components/vault/held-unlock-banner";
+import { HeldUnlockBanner, useHeldUnlock } from "@/components/vault/held-unlock-banner";
 import { copiesLeftNotice, useLockActions } from "@/components/vault/use-lock-actions";
 import { FolderPicker } from "@/components/folders/folder-picker";
 import { VersionHistory } from "@/components/notes/version-history";
@@ -169,6 +169,8 @@ export function NotePane({
   // with every save of the note being written.
   const [menuOpen, setMenuOpen] = useState(false);
   const dialogsOnce = useOpenedOnce(menuOpen || moving || history || applying);
+  // Unlocked elsewhere with no proof it was the person's: kept locked here, and read only.
+  const heldUnlock = useHeldUnlock(noteId);
 
   if (draft.noteId !== noteId) {
     setDraft({ noteId, value: note ? title : "", dirty: false });
@@ -306,6 +308,7 @@ export function NotePane({
   // In a locked folder but not yet encrypted: typing more would only add
   // plaintext, so it is read-only until the lock goes on.
   const pendingLock = needsLock(note, coverage);
+  const held = note.locked && heldUnlock !== "none";
   // In the trash, itself or with a folder it is in: opened all the same (by
   // the browser's Back, an old link, or still open as its folder went),
   // it was written in as any note, with nothing to say where it was nor
@@ -352,7 +355,7 @@ export function NotePane({
           onChange={(event) =>
             setDraft({ noteId, value: event.target.value, dirty: true })
           }
-          disabled={hidden || pendingLock || inTrash}
+          disabled={hidden || pendingLock || inTrash || held}
           onFocus={() => typingTitle(noteId)}
           // Left: what was typed saved now, and numbered if another note
           // of its folder has that name (lib/note-titles); the field shows
@@ -428,7 +431,7 @@ export function NotePane({
               {t.action.move}
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={hidden || pendingLock}
+              disabled={hidden || pendingLock || held}
               onSelect={() => menu.openDialog(() => setApplying(true))}
             >
               <LayoutTemplate className="size-4" aria-hidden />
@@ -479,7 +482,7 @@ export function NotePane({
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
-              disabled={hidden}
+              disabled={hidden || held}
               onSelect={() => menu.openDialog(() => setHistory(true))}
             >
               <History className="size-4" aria-hidden />
@@ -542,7 +545,7 @@ export function NotePane({
           </div>
         ) : (
           <>
-            {note.locked ? <HeldUnlockBanner noteId={noteId} /> : null}
+            {held ? <HeldUnlockBanner noteId={noteId} checked={heldUnlock === "checked"} /> : null}
             {pendingLock ? (
               <div role="status" className="bg-muted/60 flex flex-wrap items-center gap-3 border-b px-4 py-3 text-sm">
                 <Lock className="text-muted-foreground size-4 shrink-0" aria-hidden />
@@ -568,7 +571,7 @@ export function NotePane({
                 </Button>
               </div>
             ) : null}
-            <NoteEditor noteId={noteId} locked={note.locked} readOnly={pendingLock || inTrash} />
+            <NoteEditor noteId={noteId} locked={note.locked} readOnly={pendingLock || inTrash || held} />
             <NoteBacklinks noteId={noteId} />
           </>
         )}

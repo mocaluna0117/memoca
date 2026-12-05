@@ -31,6 +31,8 @@ import { SIGN_IN_LOST } from "./sign-in-lost";
 import { sameStatus } from "./status-store";
 import { extractText, firstLine } from "./ydoc";
 import { linkTargets } from "@/lib/note-links";
+import { dropIntents } from "@/lib/vault/lock-intents";
+import { letGoHeld, markDeletedLocked } from "@/lib/vault/unlock-proof";
 
 /** Bytes of operations to send in one push. The server accepts up to 4 MiB. */
 /** How long a note's changes from elsewhere pause before its text (search, preview, links) is taken again. */
@@ -592,7 +594,8 @@ export class SyncEngine {
         {
           headSeq: cursor,
           cursor,
-          complete: true,
+          // As the engine stands: taken in while catching up, the rest is still to come.
+          complete: !this.status.catchingUp,
           serverTime: Date.now(),
           folders: [],
           notes: rows,
@@ -722,15 +725,20 @@ export class SyncEngine {
         if (!gone || this.stopped) return;
         await database.transaction(
           "rw",
-          [database.folders, database.notes, database.updates, database.snapshots, database.bodies],
+          [database.folders, database.notes, database.updates, database.snapshots, database.bodies, database.meta],
           async () => {
             for (const folderId of gone.folderIds) await database.folders.delete(folderId);
             for (const noteId of gone.noteIds) {
+              // Gone by the server's word: a locked one is marked, and not
+              // taken again in plaintext under its id (vault/unlock-proof).
+              await markDeletedLocked([await database.notes.get(noteId)]);
               await database.notes.delete(noteId);
               await database.updates.where("noteId").equals(noteId).delete();
               await database.snapshots.delete(noteId);
               await database.bodies.delete(noteId);
             }
+            await dropIntents(gone.noteIds);
+            await letGoHeld(gone.noteIds);
           },
         );
       }

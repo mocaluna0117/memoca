@@ -52,6 +52,8 @@ export const META = {
   lockIntents: "lockIntents",
   /** Unlocks of notes held locked here, not taken: no proof of the person's yet (vault/unlock-proof). */
   heldUnlocks: "heldUnlocks",
+  /** Notes deleted here while locked, with their epoch: one under such an id is not taken as plaintext (vault/unlock-proof). */
+  lockMarks: "lockMarks",
   /** Copies of other notes' files the server refused, and what they copied. */
   refusedCopies: "refusedCopies",
   /**

@@ -64,6 +64,28 @@ export async function letGoHeld(noteIds: string[], epoch?: number): Promise<void
   else await setMeta(META.heldUnlocks, held);
 }
 
+/**
+ * Locked notes deleted here (purged, or said by the server to be gone), with
+ * the epoch they were locked at. Their ids are never made again, so a row
+ * under one that is not locked is not the note's: held, as an unlock with
+ * no proof is. Kept apart from the notes, which a deletion takes.
+ */
+export async function lockMarks(): Promise<Record<string, number>> {
+  return getMeta<Record<string, number>>(META.lockMarks, {});
+}
+
+/** Marks the locked ones among notes about to be deleted here. */
+export async function markDeletedLocked(
+  notes: readonly ({ noteId: string; locked: boolean; keyEpoch: number } | undefined)[],
+): Promise<void> {
+  const locked = notes.filter((note) => note?.locked);
+  if (locked.length === 0) return;
+  const marks = await lockMarks();
+  for (const note of locked)
+    marks[note!.noteId] = Math.max(marks[note!.noteId] ?? 0, note!.keyEpoch);
+  await setMeta(META.lockMarks, marks);
+}
+
 /** Whether `row` is this vault's unlock of its note: false with the vault closed. */
 export async function provenUnlock(row: RemoteNote): Promise<boolean> {
   if (!vault.isUnlocked || !row.unlockProof) return false;
@@ -86,11 +108,18 @@ export async function unlocksToHold(
   taken: ReadonlySet<string>,
 ): Promise<Set<string>> {
   const hold = new Set<string>();
-  if (TAKE_UNPROVEN_UNLOCKS) return hold;
+  let marks: Record<string, number> | undefined;
   for (const row of rows) {
     if (row.purged || row.locked || taken.has(row.noteId)) continue;
     const local = await db().notes.get(row.noteId);
-    if (!local?.locked || row.keyEpoch <= local.keyEpoch) continue;
+    if (!local) {
+      // A note deleted here while locked, made again: not the note.
+      marks ??= await lockMarks();
+      if (marks[row.noteId] !== undefined) hold.add(row.noteId);
+      continue;
+    }
+    if (TAKE_UNPROVEN_UNLOCKS) continue;
+    if (!local.locked || row.keyEpoch <= local.keyEpoch) continue;
     if (await provenUnlock(row)) continue;
     hold.add(row.noteId);
   }
@@ -135,6 +164,31 @@ export async function settleHeldUnlocks(
     outcome.taken = proven.length;
   }
   return outcome;
+}
+
+/**
+ * As {@link settleHeldUnlocks}, for one note, as the person asks to take its
+ * lock off here and the server answers that it is off already: taken if
+ * proven ("taken"); otherwise left held, and marked checked for the note to
+ * ask ("held"). "none": no unlock of it is held.
+ */
+export async function settleHeldUnlock(
+  noteId: string,
+  take: ((rows: RemoteNote[]) => Promise<void>) | null,
+): Promise<"none" | "taken" | "held"> {
+  const entry = (await heldUnlocks())[noteId];
+  if (!entry) return "none";
+  const local = await db().notes.get(noteId);
+  if (!local?.locked || local.keyEpoch >= entry.row.keyEpoch) {
+    await letGoHeld([noteId]);
+    return "none";
+  }
+  if (take && (await provenUnlock(entry.row))) {
+    await take([entry.row]);
+    return "taken";
+  }
+  if (!entry.checked && vault.isUnlocked) await holdUnlock(entry.row, true);
+  return "held";
 }
 
 /** The person says the unlock held for this note was theirs: taken as it came. */
