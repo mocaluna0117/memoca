@@ -1,5 +1,7 @@
 import { BlockNoteEditor, BlockNoteSchema, defaultBlockSpecs } from "@blocknote/core";
+import { withMultiColumn } from "@blocknote/xl-multi-column";
 import { afterAll, afterEach, describe, expect, test, vi } from "vitest";
+import { ySyncPluginKey } from "y-prosemirror";
 import { pasteKeepingLineBreaks } from "@/components/editor/paste-line-breaks";
 import { safeMediaUrl, safeMediaUrls } from "@/components/editor/safe-media-urls";
 import { pasteMarkingUnreadableImages } from "@/components/editor/unreadable-images";
@@ -10,6 +12,8 @@ class FakeDataTransfer {
   private data = new Map<string, string>();
   files = [] as unknown as FileList;
   items = [] as unknown as DataTransferItemList;
+  dropEffect = "copy";
+  effectAllowed = "all";
   get types() {
     return [...this.data.keys()];
   }
@@ -39,6 +43,7 @@ afterAll(() => {
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  vi.restoreAllMocks();
 });
 
 /**
@@ -66,6 +71,53 @@ function noteEditor() {
   return editor;
 }
 
+/** A note's editor with its columns (as schema.ts), where a drop on a block's edge makes them. */
+function columnsEditor() {
+  const editor = BlockNoteEditor.create({
+    schema: withMultiColumn(BlockNoteSchema.create({ blockSpecs: { ...defaultBlockSpecs } })),
+    extensions: [safeMediaUrls],
+  }) as unknown as BlockNoteEditor;
+  const host = document.createElement("div");
+  document.body.append(host);
+  editor.mount(host);
+  editor.replaceBlocks(editor.document, [{ type: "paragraph", content: "買い物リスト" }]);
+  cleanups.push(() => {
+    editor.unmount();
+    host.remove();
+  });
+  return editor;
+}
+
+/**
+ * Drops a page's `html` at x on the first block, 100 px wide (jsdom has no
+ * layout: where the pointer is, and the block's box, are given).
+ */
+function drop(editor: BlockNoteEditor, html: string, x: number) {
+  const view = editor.prosemirrorView!;
+  vi.spyOn(view, "posAtCoords").mockReturnValue({ pos: 3, inside: 2 });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+    left: 0,
+    right: 100,
+    width: 100,
+    top: 0,
+    bottom: 20,
+    height: 20,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  } as DOMRect);
+  const data = new FakeDataTransfer();
+  data.setData("text/html", html);
+  data.setData("text/plain", "x");
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperties(event, {
+    dataTransfer: { value: data },
+    clientX: { value: x },
+    clientY: { value: 10 },
+  });
+  view.dom.dispatchEvent(event);
+}
+
 function paste(editor: BlockNoteEditor, types: Record<string, string>) {
   const data = new FakeDataTransfer();
   for (const [type, value] of Object.entries(types)) data.setData(type, value);
@@ -78,12 +130,14 @@ function paste(editor: BlockNoteEditor, types: Record<string, string>) {
   );
 }
 
+type Blocks = BlockNoteEditor["document"];
 const urls = (editor: BlockNoteEditor) =>
-  editor.document.flatMap((block) =>
-    ["image", "video", "audio", "file"].includes(block.type)
+  editor.document.flatMap(function inBlock(block: Blocks[number]): string[] {
+    const own = ["image", "video", "audio", "file"].includes(block.type)
       ? [(block.props as { url: string }).url]
-      : [],
-  );
+      : [];
+    return [...own, ...block.children.flatMap(inBlock)];
+  });
 
 describe("the URL a file block may keep", () => {
   test("Memoca's own files, the web, the page's own copies and whole pictures, clips and sound", () => {
@@ -135,5 +189,55 @@ describe("a file block pasted in", () => {
     const editor = noteEditor();
     paste(editor, { "text/html": `<img src="https://example.com/a.png">` });
     expect(urls(editor)).toEqual(["https://example.com/a.png"]);
+  });
+});
+
+describe("a file block brought in any other way", () => {
+  const PAGE_HTML =
+    '<div data-content-type="image" data-url="javascript:alert(1)" data-show-preview="false"></div>' +
+    '<embed src="javascript:alert(2)">';
+
+  test("dropped on a block's edge, where the columns put it in place, keeps no script URL", () => {
+    const editor = columnsEditor();
+    drop(editor, PAGE_HTML, 5);
+    expect(editor.document.map((block) => block.type)).toContain("columnList");
+    expect(urls(editor).length).toBeGreaterThan(0);
+    expect(urls(editor).every((url) => url === "")).toBe(true);
+  });
+
+  test("dropped in the middle of a block keeps none either", () => {
+    const editor = columnsEditor();
+    drop(editor, PAGE_HTML, 50);
+    expect(urls(editor).length).toBeGreaterThan(0);
+    expect(urls(editor).every((url) => url === "")).toBe(true);
+  });
+
+  test("put in by the editor's own calls, or given a URL by them, keeps none", () => {
+    const editor = noteEditor();
+    editor.insertBlocks(
+      [
+        { type: "video", props: { url: "javascript:alert(1)" } },
+        { type: "image", props: { url: "https://example.com/a.png" } },
+      ],
+      editor.document[0]!,
+      "after",
+    );
+    expect(urls(editor)).toEqual(["", "https://example.com/a.png"]);
+    const image = editor.document.find((block) => block.type === "image")!;
+    editor.updateBlock(image, { props: { url: "javascript:alert(2)" } } as never);
+    expect(urls(editor)).toEqual(["", ""]);
+  });
+
+  test("but not with the document's syncing: a note merely opened is not changed", () => {
+    const editor = noteEditor();
+    editor.transact((tr) => {
+      tr.setMeta(ySyncPluginKey, { isChangeOrigin: true });
+      editor.insertBlocks(
+        [{ type: "image", props: { url: "javascript:alert(1)" } }],
+        editor.document[0]!,
+        "after",
+      );
+    });
+    expect(urls(editor)).toEqual(["javascript:alert(1)"]);
   });
 });

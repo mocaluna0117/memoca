@@ -14,9 +14,47 @@ import { clipboardFor } from "@/components/editor/toggles";
 /** BlockNote's mark of an empty line, which Gmail drew as "OBJ". */
 const MARK = "￼";
 
+describe("links and file addresses, in HTML copied out of a note", () => {
+  test("an image shown as a link copies out without a script it links to", () => {
+    const editor = BlockNoteEditor.create({ schema: SCHEMA });
+    const html = editor.blocksToHTMLLossy([
+      {
+        type: "image",
+        props: { url: "javascript:alert(1)", showPreview: false, name: "請求書.pdf" },
+      },
+    ] as never);
+    // BlockNote's own writes the URL as it is.
+    expect(html).toContain('href="javascript:alert(1)"');
+    const out = htmlForOtherApps(html);
+    expect(out).not.toContain("javascript:");
+    expect(out).toContain("請求書.pdf");
+  });
+
+  test("the links a note may have, and its files, kept as they are", () => {
+    const html =
+      '<p><a href="https://example.com/a">a</a> <a href="mailto:a@example.com">m</a> <a href="tel:0312345678">t</a> <a href="/notes/1">r</a></p>' +
+      '<img src="memoca://att/x"><img src="data:image/png;base64,AAAA"><video src="blob:https://memoca-app.vercel.app/1"></video>';
+    expect(htmlForOtherApps(html)).toBe(html);
+  });
+
+  test("a script, or another scheme, taken out of a link or a file address", () => {
+    expect(
+      htmlForOtherApps(
+        '<a href=" JavaScript:alert(1)">x</a><a href="java\tscript:alert(1)">y</a><img src="javascript:alert(1)">' +
+          '<a href="data:text/html,x">d</a><a href="ms-msdt:/id">m</a><embed src="file:///etc/passwd">' +
+          '<div data-url="javascript:alert(1)"></div><div data-url="https://example.com/a.png"></div>',
+      ),
+    ).toBe(
+      '<a>x</a><a>y</a><img><a>d</a><a>m</a><embed><div></div><div data-url="https://example.com/a.png"></div>',
+    );
+  });
+});
+
 describe("an empty line, in HTML copied out of a note", () => {
   test("written as other apps write one", () => {
-    expect(withoutEmptyLineMarks(`<p>a</p><p>${MARK}</p><p>b</p>`)).toBe("<p>a</p><p><br></p><p>b</p>");
+    expect(withoutEmptyLineMarks(`<p>a</p><p>${MARK}</p><p>b</p>`)).toBe(
+      "<p>a</p><p><br></p><p>b</p>",
+    );
     expect(withoutEmptyLineMarks(`<h2>${MARK}</h2><ul><li><p>${MARK}</p></li></ul>`)).toBe(
       "<h2><br></h2><ul><li><p><br></p></li></ul>",
     );
@@ -58,9 +96,17 @@ function mounted() {
   editor.mount(host);
   editor.replaceBlocks(editor.document, [
     { type: "paragraph", content: "" },
-    { type: "paragraph", props: { textColor: "rgb(204, 204, 204)" }, content: "エリクソン・ジャパン株式会社" },
+    {
+      type: "paragraph",
+      props: { textColor: "rgb(204, 204, 204)" },
+      content: "エリクソン・ジャパン株式会社",
+    },
     { type: "paragraph", content: "" },
-    { type: "paragraph", props: { textColor: "rgb(204, 204, 204)" }, content: "お世話になっております。" },
+    {
+      type: "paragraph",
+      props: { textColor: "rgb(204, 204, 204)" },
+      content: "お世話になっております。",
+    },
   ] as never);
   return { editor, view: editor.prosemirrorView!, host };
 }
@@ -92,7 +138,9 @@ function pastedBack(html: string): string[] {
   editor.setTextCursorPosition(editor.document[0]!, "start");
   editor.pasteHTML(html);
   const lines = editor.document.map((block) =>
-    ((block.content as { text?: string }[] | undefined) ?? []).map((part) => part.text ?? "").join(""),
+    ((block.content as { text?: string }[] | undefined) ?? [])
+      .map((part) => part.text ?? "")
+      .join(""),
   );
   editor.unmount();
   host.remove();
@@ -112,7 +160,11 @@ test("a copy of lines with empty ones between goes to Gmail with no OBJ, and com
     box.remove();
   };
   // All of it, as ⌘A selects it.
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1)));
+  view.dispatch(
+    view.state.tr.setSelection(
+      TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1),
+    ),
+  );
 
   const { data, transfer } = clipboard();
   const event = new Event("copy", { bubbles: true, cancelable: true });
@@ -123,7 +175,12 @@ test("a copy of lines with empty ones between goes to Gmail with no OBJ, and com
   expect(html).toContain("エリクソン・ジャパン株式会社");
   expect(html).not.toContain(MARK);
   expect(html).toContain("<p><br></p>");
-  expect(pastedBack(html)).toEqual(["", "エリクソン・ジャパン株式会社", "", "お世話になっております。"]);
+  expect(pastedBack(html)).toEqual([
+    "",
+    "エリクソン・ジャパン株式会社",
+    "",
+    "お世話になっております。",
+  ]);
 });
 
 test("copied as a closed toggle's line or as blocks chosen whole: no OBJ either", () => {
@@ -175,7 +232,11 @@ test("a copy writes each format once, before BlockNote: its HTML, colours and al
     host.remove();
     box.remove();
   };
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1)));
+  view.dispatch(
+    view.state.tr.setSelection(
+      TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1),
+    ),
+  );
 
   const { writes, transfer } = countingClipboard();
   const event = new Event("copy", { bubbles: true, cancelable: true });
@@ -189,7 +250,9 @@ test("a copy writes each format once, before BlockNote: its HTML, colours and al
   expect(html).toContain("<p><br></p>");
   // Memoca's own, for a note to paste: as BlockNote writes it, colours kept.
   expect(writes[0]![1]).toContain('data-text-color="rgb(204, 204, 204)"');
-  expect(writes.find(([type]) => type === "text/plain")![1]).toBe("\nエリクソン・ジャパン株式会社\n\nお世話になっております。");
+  expect(writes.find(([type]) => type === "text/plain")![1]).toBe(
+    "\nエリクソン・ジャパン株式会社\n\nお世話になっております。",
+  );
 });
 
 test("a cut writes as a copy does, and takes what was selected", async () => {
@@ -219,7 +282,9 @@ test("a cut writes as a copy does, and takes what was selected", async () => {
 
   expect(writes.filter(([type]) => type === "text/html")).toHaveLength(1);
   expect(writes.find(([type]) => type === "text/plain")![1]).toBe("エリクソン・ジャパン株式会社");
-  expect(editor.document.map((block) => (block.content as { text?: string }[]).map((part) => part.text).join(""))).not.toContain(
-    "エリクソン・ジャパン株式会社",
-  );
+  expect(
+    editor.document.map((block) =>
+      (block.content as { text?: string }[]).map((part) => part.text).join(""),
+    ),
+  ).not.toContain("エリクソン・ジャパン株式会社");
 });
