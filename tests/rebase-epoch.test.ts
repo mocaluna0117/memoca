@@ -15,6 +15,7 @@ import "@/lib/media/report-refs";
 import "@/lib/search/yomi";
 import "@/lib/sync/mutations";
 import "@/lib/sync/versions";
+import { markHeldBeforeLock } from "@/lib/sync/apply";
 import { acquireDoc, flushDoc, openDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
 import { SyncEngine } from "@/lib/sync/engine";
 import { unsentOnDevice } from "@/lib/sync/unsent";
@@ -126,8 +127,12 @@ async function typeOffline({ keepOpen }: { keepOpen: boolean }): Promise<void> {
   ).toBe(2);
 }
 
-/** The note row as a pull brings it once the note is locked: sealed under epoch 1. */
+/**
+ * The note row as a pull brings it once the note is locked: sealed under
+ * epoch 1. What this device held of it marked so, as the pull marks it.
+ */
 async function hearOfLock(wrappedKey: Sealed): Promise<void> {
+  await markHeldBeforeLock(NOTE, 1);
   await db().notes.update(NOTE, {
     locked: true,
     keyEpoch: 1,

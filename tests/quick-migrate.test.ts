@@ -98,6 +98,8 @@ async function keep(data: Uint8Array, { patch = {}, iv, keyEpoch = 0 }: Kept = {
     iv,
     pushed: 1,
     createdAt: 0,
+    // Held here unsealed as a lock elsewhere came: marked so by the pull (apply.ts).
+    ...(patch.locked && !iv ? { beforeLock: patch.keyEpoch } : {}),
   });
   await db().bodies.put({ noteId: "q1", throughSeq: 1, keyEpoch, text: null, updatedAt: 0 });
 }

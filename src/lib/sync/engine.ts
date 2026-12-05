@@ -749,6 +749,12 @@ export class SyncEngine {
 
   private async ingestBody(body: RemoteBody): Promise<void> {
     const database = db();
+    // A locked note's body under an older key than the note has: what it
+    // was before the lock, which the sealed body replaced. Only the server
+    // answers so, and taken, it would be read as the note's (unsealed, as
+    // awaiting the sealed body) and drop the sealed parts held here.
+    const note = await database.notes.get(body.noteId);
+    if (note?.locked && body.keyEpoch < note.keyEpoch) return;
     const snapshot = body.snapshot;
     const bytes = !snapshot
       ? null

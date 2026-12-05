@@ -17,6 +17,8 @@ export type LocalUpdate = {
   iv?: Uint8Array;
   pushed: 0 | 1;
   createdAt: number;
+  /** Held here, unsealed, when a lock from elsewhere reached this device: the note's epoch after it (see hydrate). */
+  beforeLock?: number;
 };
 
 export type LocalSnapshot = {
@@ -26,6 +28,8 @@ export type LocalSnapshot = {
   keyEpoch: number;
   /** How far into the server's update stream this snapshot already reaches. */
   throughSeq: number;
+  /** As LocalUpdate's. */
+  beforeLock?: number;
 };
 
 /** What the local Yjs document currently contains, per note. */

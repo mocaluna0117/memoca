@@ -147,22 +147,25 @@ async function hydrate(
 
   // Snapshots and incremental updates are sealed under different contexts, so
   // the right one has to be named here or authentication fails. `own`: an
-  // edit made on this device and not sent yet.
+  // edit made on this device and not sent yet. `beforeLock`: the part's mark
+  // of being held here when a lock from elsewhere arrived (apply.ts).
   const applyOne = async (
     kind: "snapshot" | "update",
     data: Uint8Array,
     iv: Uint8Array | undefined,
     epoch: number,
-    own = false,
+    { own = false, beforeLock }: { own?: boolean; beforeLock?: number } = {},
   ) => {
     if (!iv) {
       // A locked note's content is all sealed but for what was typed here
       // while it was being locked, on its way to be sealed (the engine's
-      // rebaseNote), and what it held before the lock until the sealed body
-      // arrives. Anything else unsealed is what it held before (in the
-      // sealed body too), or written by whoever can write to the server,
-      // which has no key: not part of it.
-      const before = sealedBodyAwaited && epoch < note!.keyEpoch;
+      // rebaseNote), and what this device held before a lock elsewhere,
+      // until the sealed body arrives: marked so as the lock came, its epoch
+      // and the epoch it says it is of being only what the server says.
+      // Anything else unsealed is what it held before (in the sealed body
+      // too), or written by whoever can write to the server, which has no
+      // key: not part of it.
+      const before = sealedBodyAwaited && beforeLock === note!.keyEpoch && epoch < note!.keyEpoch;
       if (locked && !own && !before) return;
       Y.applyUpdate(doc, data, ORIGIN.load);
       return;
@@ -181,14 +184,18 @@ async function hydrate(
   };
 
   if (snapshot) {
-    await applyOne("snapshot", snapshot.data, snapshot.iv, snapshot.keyEpoch).catch(
-      (cause: unknown) =>
-        Promise.reject(unreadable(`全体の写し（世代 ${snapshot.keyEpoch}）`, cause)),
+    await applyOne("snapshot", snapshot.data, snapshot.iv, snapshot.keyEpoch, {
+      beforeLock: snapshot.beforeLock,
+    }).catch((cause: unknown) =>
+      Promise.reject(unreadable(`全体の写し（世代 ${snapshot.keyEpoch}）`, cause)),
     );
   }
   for (const update of updates) {
     const own = update.pushed === 0;
-    await applyOne("update", update.data, update.iv, update.keyEpoch, own).catch((cause: unknown) =>
+    await applyOne("update", update.data, update.iv, update.keyEpoch, {
+      own,
+      beforeLock: update.beforeLock,
+    }).catch((cause: unknown) =>
       Promise.reject(
         unreadable(`編集 ${update.seq ?? "未送信"}（世代 ${update.keyEpoch}）`, cause),
       ),

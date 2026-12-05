@@ -127,6 +127,26 @@ function mergeNote(local: Note, remote: RemoteNote): Note {
   return next;
 }
 
+/**
+ * A note locked elsewhere, as the lock reaches this device: what it holds of
+ * the note now, unsealed, is all it shows of it until the sealed body comes
+ * (see hydrate), marked with the note's epoch after the lock. Marked as it is
+ * now: nothing that comes after, whatever epoch it is said to be of, is what
+ * it held before the lock.
+ */
+export async function markHeldBeforeLock(noteId: string, keyEpoch: number): Promise<void> {
+  const database = db();
+  // Put again whole: their bytes as they are.
+  const held = await database.updates
+    .where("noteId")
+    .equals(noteId)
+    .filter((update) => !update.iv)
+    .toArray();
+  await database.updates.bulkPut(held.map((update) => ({ ...update, beforeLock: keyEpoch })));
+  const snapshot = await database.snapshots.get(noteId);
+  if (snapshot && !snapshot.iv) await database.snapshots.put({ ...snapshot, beforeLock: keyEpoch });
+}
+
 const toNote = (remote: RemoteNote): Note => ({ ...remote });
 const toFolder = (remote: RemoteFolder): Folder => ({ ...remote });
 
@@ -176,6 +196,9 @@ export async function applyBatch(batch: PullBatch): Promise<ApplyResult> {
         const local = await database.notes.get(remote.noteId);
         const merged = local ? mergeNote(local, remote) : toNote(remote);
         await database.notes.put(merged);
+        if (local && !local.locked && merged.locked) {
+          await markHeldBeforeLock(remote.noteId, merged.keyEpoch);
+        }
         if (!local || local.title !== merged.title || local.folderId !== merged.folderId) {
           renamed.push(remote.noteId);
         }
@@ -239,16 +262,23 @@ export async function applyBatch(batch: PullBatch): Promise<ApplyResult> {
         // key cannot open: such a note would not open here.
         const body = await database.bodies.get(remote.noteId);
         const row = await database.notes.get(remote.noteId);
+        // This device's own update is under the key it was sealed with here,
+        // whatever the echo says.
+        const epoch = own ? own.keyEpoch : remote.keyEpoch;
         // With no body here yet, every update of a note never folded into a
         // snapshot is all of it; one that has a snapshot is not whole without it.
         const whole = body
-          ? body.keyEpoch === remote.keyEpoch
-          : row?.snapshotSeq === 0 && row.keyEpoch === remote.keyEpoch;
-        if (own || whole) {
+          ? body.keyEpoch === epoch
+          : row?.snapshotSeq === 0 && row.keyEpoch === epoch;
+        // A locked note's body is never taken to be under an older key than
+        // the note's: hydrate would read it as awaiting the sealed body.
+        const older = !body && row?.locked === true && epoch < row.keyEpoch;
+        if ((own || whole) && !older) {
           await database.bodies.put({
             noteId: remote.noteId,
             throughSeq: Math.max(body?.throughSeq ?? 0, remote.seq),
-            keyEpoch: remote.keyEpoch,
+            // How far the body reaches moves; the key it is under does not.
+            keyEpoch: body ? body.keyEpoch : epoch,
             text: body?.text ?? null,
             links: body?.links,
             updatedAt: Date.now(),
