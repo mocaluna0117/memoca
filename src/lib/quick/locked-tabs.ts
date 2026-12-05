@@ -13,6 +13,13 @@ import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/do
 import { setNoteTrashed } from "@/lib/sync/mutations";
 import { attachmentRefs, extractText } from "@/lib/sync/ydoc";
 
+/**
+ * How long a tab is left alone after it was last written in: the quick
+ * window may still hold what was typed last, not yet stored where this pass
+ * reads it, and the pass runs as sync settles, while someone types.
+ */
+const QUIET_MS = 5 * 60_000;
+
 /** What a tab holds, as its document says. */
 type Held = { saved: SavedAs | null; text: string; key: string; images: string[] };
 
@@ -32,12 +39,16 @@ type Held = { saved: SavedAs | null; text: string; key: string; images: string[]
  * The number of tabs deleted.
  */
 export async function retireLockedTabs(client: ConvexReactClient): Promise<number> {
+  // Deleting for good waits for the network (see trash-view): not with none.
+  if (typeof navigator !== "undefined" && !navigator.onLine) return 0;
   const database = db();
   const tabs = await database.notes
     .filter((note) => isQuickTab(note.noteId) && !note.purged)
     .toArray();
   let retired = 0;
   for (const tab of tabs) {
+    const body = await database.bodies.get(tab.noteId);
+    if (Date.now() - Math.max(tab.updatedAt, body?.updatedAt ?? 0) < QUIET_MS) continue;
     const held = await withDetachedDoc<Held>(tab.noteId, (doc) => ({
       saved: readSaved(doc),
       text: extractText(doc),

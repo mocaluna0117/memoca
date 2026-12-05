@@ -34,6 +34,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** A while later: a tab written in just now is left alone (see QUIET_MS). */
+const later = () => {
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 10 * 60_000);
+};
+
 function typeParagraph(doc: Y.Doc, text: string) {
   doc.transact(() => {
     const fragment = doc.getXmlFragment(FRAGMENT);
@@ -97,6 +103,7 @@ test("a tab whose saved note is locked is deleted for good", async () => {
   const { tabId } = await savedThenLocked(convex, "検査結果");
   await releaseDoc(tabId);
 
+  later();
   expect(await retireLockedTabs(convex.client)).toBe(1);
   expect(convex.callsTo("trash:purge").map((call) => call.args.noteIds)).toEqual([[tabId]]);
   expect((await db().notes.get(tabId))!.deletedAt).not.toBeNull();
@@ -110,6 +117,7 @@ test("what was written in the tab after the save goes to the end of the locked n
   await flushDoc(tabId);
   await releaseDoc(tabId);
 
+  later();
   expect(await retireLockedTabs(convex.client)).toBe(1);
   const text = await withDetachedDoc(noteId, (doc) => extractText(doc));
   expect(text.indexOf("検査結果")).toBeLessThan(text.lastIndexOf("あとで書き足した行"));
@@ -143,6 +151,7 @@ test("with the vault closed, a tab with something not saved in it is left for wh
   await releaseDoc(tabId);
   vault.lock();
 
+  later();
   expect(await retireLockedTabs(convex.client)).toBe(0);
   expect(convex.callsTo("trash:purge")).toHaveLength(0);
   expect((await db().notes.get(tabId))!.deletedAt).toBeNull();
@@ -160,6 +169,20 @@ test("a tab whose saved note is not locked stays", async () => {
   await flushDoc(tabId);
   await releaseDoc(tabId);
 
+  expect(await retireLockedTabs(convex.client)).toBe(0);
+  expect(convex.callsTo("trash:purge")).toHaveLength(0);
+});
+
+test("a tab written in a moment ago is left alone, as is every tab with no network", async () => {
+  const convex = server();
+  (await prepareVault("correct horse battery staple", FAST_ARGON)).adopt();
+  const { tabId } = await savedThenLocked(convex, "検査結果");
+  await releaseDoc(tabId);
+
+  // The quick window may still hold what was typed last.
+  expect(await retireLockedTabs(convex.client)).toBe(0);
+  later();
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
   expect(await retireLockedTabs(convex.client)).toBe(0);
   expect(convex.callsTo("trash:purge")).toHaveLength(0);
 });
