@@ -8,7 +8,8 @@ import { byPinPlace, placeAt } from "@/lib/note-order";
 import type { Folder, Note, Stamp } from "@/lib/types";
 import { stamp } from "./clock";
 import { enqueue } from "./outbox";
-import { lockCoverage } from "@/lib/vault/model";
+import { lockCoverage, needsLock } from "@/lib/vault/model";
+import { intendLocks } from "@/lib/vault/lock-intents";
 import { duplicateRenames, freeTitle, isNamed, titleKey } from "@/lib/note-titles";
 
 /**
@@ -600,6 +601,14 @@ export async function moveNote(
   });
   // Into another folder, with a name one there has: numbered.
   if (note.folderId !== target) await settleNoteTitle(noteId);
+  // A plaintext note moved under a lock from here: locked by the repair pass
+  // if it is not locked now (the moves that lock first have locked it).
+  if (note.folderId !== target && !note.locked) {
+    const moved = await database.notes.get(noteId);
+    if (moved && needsLock(moved, lockCoverage(await database.folders.toArray()))) {
+      await intendLocks([noteId]);
+    }
+  }
 }
 
 /**

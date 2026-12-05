@@ -75,17 +75,10 @@ export function LockRepairs() {
     if (report.unlockResumed) toast.success("フォルダのロックを外す処理を再開しました");
     if (report.notesLocked > 0)
       toast.success(`ロックが途中だったメモ ${report.notesLocked} 件をロックしました`);
-    if (report.notesArrivedLocked.length > 0) {
-      // Said with their names: what is locked here is sealed as the person's.
-      toast.success(
-        `ロックしたフォルダの中に、ロックを知らない端末で暗号化されずに書かれたメモが ${report.notesArrivedLocked.length} 件あったため、ロックしました：${namesOf(report.notesArrivedLocked)}`,
-        { duration: 15_000 },
-      );
-    }
     if (report.notesLeftUnlocked.length > 0 && !leftUnlockedWarned.current) {
       leftUnlockedWarned.current = true;
       toast.warning(
-        `ロックしたフォルダの中に、ロックが外れた状態で届いたメモが ${report.notesLeftUnlocked.length} 件あります：${namesOf(report.notesLeftUnlocked)}。ほかの端末で外した覚えがなければ、内容を確かめてからロックしてください。`,
+        `ロックしたフォルダの中に、まだ暗号化されていないメモが ${report.notesLeftUnlocked.length} 件あります：${namesOf(report.notesLeftUnlocked)}。ほかの端末でロックしている途中なら、その端末で終わります。心当たりがなければ、内容を確かめてから、メモの「いますぐロック」でロックしてください。`,
         { duration: 30_000 },
       );
     }

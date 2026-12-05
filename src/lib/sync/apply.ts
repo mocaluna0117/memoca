@@ -7,6 +7,7 @@ import { META } from "@/lib/db/meta";
 import { ZERO_STAMP, isNewer } from "@/lib/hlc";
 import { purgeMediaCache } from "@/lib/media/media-cache";
 import type { Folder, Note } from "@/lib/types";
+import { dropIntents } from "@/lib/vault/lock-intents";
 
 /** `null` is the signed-out case, which never reaches {@link applyBatch}. */
 export type PullBatch = NonNullable<FunctionReturnType<typeof api.sync.pull>>;
@@ -195,6 +196,9 @@ export async function applyBatch(batch: PullBatch): Promise<ApplyResult> {
           await database.updates.where("noteId").equals(remote.noteId).delete();
           await database.snapshots.delete(remote.noteId);
           await database.bodies.delete(remote.noteId);
+          // A lock this device set out to make goes with it: a note made
+          // again under its id is not the one it meant to lock.
+          await dropIntents([remote.noteId]);
           continue;
         }
         const local = await database.notes.get(remote.noteId);

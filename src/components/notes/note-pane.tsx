@@ -545,10 +545,8 @@ export function NotePane({
               <div role="status" className="bg-muted/60 flex flex-wrap items-center gap-3 border-b px-4 py-3 text-sm">
                 <Lock className="text-muted-foreground size-4 shrink-0" aria-hidden />
                 <span className="min-w-0 flex-1">
-                  {/* Locked before: not locked again without the person (vault/cascade lockUncovered). */}
-                  {note.keyEpoch > 0
-                    ? "このメモは、ロックが外れた状態でロックしたフォルダの中にあります。ほかの端末で外した覚えがなければ、内容を確かめてからロックしてください。ロックするまで編集できません。"
-                    : "このメモはロックされたフォルダにありますが、まだ暗号化されていません。暗号化が終わるまで編集できません。"}
+                  {/* Locked by the repair pass only if this device set out to (vault/cascade lockUncovered). */}
+                  このメモはロックされたフォルダにありますが、まだ暗号化されていません。この端末やほかの端末でロックしている途中なら、まもなくロックされます。心当たりがなければ、内容を確かめてから「いますぐロック」を押してください。ロックするまで編集できません。
                 </span>
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => void lockNow()}>
                   いますぐロック

@@ -335,9 +335,7 @@ export type RepairReport = {
   namesRestored: number;
   /** Notes this device had set out to lock, locked now. */
   notesLocked: number;
-  /** Notes never locked, written in plaintext elsewhere inside a locked folder, locked now: their names. */
-  notesArrivedLocked: string[];
-  /** Notes locked before, found unlocked inside a locked folder and left for the person: their names. */
+  /** Plaintext notes inside a locked folder this device did not set out to lock, left for the person: their names. */
   notesLeftUnlocked: string[];
   unlockResumed: boolean;
   /** Files copied into locked notes that now have an encrypted copy there. */
@@ -369,7 +367,6 @@ export function repairLocks(
       inboxUnlocked: false,
       namesRestored: 0,
       notesLocked: 0,
-      notesArrivedLocked: [],
       notesLeftUnlocked: [],
       unlockResumed: false,
       copiesLocked: 0,
@@ -390,7 +387,6 @@ export function repairLocks(
     report.unlockResumed = Boolean(resumed && resumed.total > 0 && resumed.pending.length === 0);
     const uncovered = await lockUncovered(client, engine).catch(() => NOTHING_UNCOVERED);
     report.notesLocked = uncovered.finished;
-    report.notesArrivedLocked = uncovered.arrived;
     report.notesLeftUnlocked = uncovered.left;
     const copies = await relockCopiedFiles(client).catch(() => ({ copied: 0, tooLarge: 0 }));
     report.copiesLocked = copies.copied;

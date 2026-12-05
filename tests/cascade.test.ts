@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { prepareVault, vault } from "@/lib/crypto/vault";
 import { db, getMeta, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
-import { createFolder, createNote } from "@/lib/sync/mutations";
+import { createFolder, createNote, moveNote } from "@/lib/sync/mutations";
 import { changeNote, lockFolder, lockUncovered, resumeUnlockJob, unlockFolder } from "@/lib/vault/cascade";
+import { applyBatch } from "@/lib/sync/apply";
 import { fakeConvex } from "./helpers/fake-convex";
 import { FAST_ARGON, seedInbox } from "./helpers/seed";
 
@@ -288,21 +289,27 @@ describe("two folders' unlocks left part way", () => {
 });
 
 describe("the repair pass", () => {
-  test("locks plaintext notes found inside a locked folder", async () => {
+  test("leaves a plaintext note it did not set out to lock for the person, by name", async () => {
     const server = acceptingServer();
     const work = await createFolder({ parentId: null, name: "仕事" });
     await lockFolder(server.client, null, work);
-    // Written on a device that did not know about the lock yet.
+    // Written on a device that did not know about the lock yet, or made by the server.
     const late = await createNote({ folderId: work, title: "あとから" });
     const written = (await db().notes.get(late))!;
     await db().notes.put({ ...written, locked: false, keyEpoch: 0, wrappedKey: undefined, title: "あとから" });
+    const asked = server.callsTo("vault:lockNote").length;
 
-    // Said by name: it is sealed as the person's.
-    expect(await lockUncovered(server.client, null)).toEqual({ finished: 0, arrived: ["あとから"], left: [] });
+    // Before: locked here, the server's text sealed as the person's.
+    expect(await lockUncovered(server.client, null)).toEqual({ finished: 0, left: ["あとから"] });
+    expect(server.callsTo("vault:lockNote")).toHaveLength(asked);
+    expect((await db().notes.get(late))?.locked).toBe(false);
+
+    // The person looks, and locks it.
+    expect(await changeNote(server.client, null, late, "lock", "folder")).toBeNull();
     expect((await db().notes.get(late))?.locked).toBe(true);
   });
 
-  test("a note locked before and found unlocked is left for the person, not locked with a new key", async () => {
+  test("a note locked before and found unlocked is not locked with a new key", async () => {
     const server = acceptingServer();
     const work = await createFolder({ parentId: null, name: "仕事" });
     const account = await createNote({ folderId: work, title: "口座" });
@@ -314,23 +321,19 @@ describe("the repair pass", () => {
     const asked = server.callsTo("vault:lockNote").length;
 
     // Before: locked again here at epoch 3, sealing the server's text as the person's.
-    expect(await lockUncovered(server.client, null)).toEqual({ finished: 0, arrived: [], left: ["口座"] });
+    expect(await lockUncovered(server.client, null)).toEqual({ finished: 0, left: ["口座"] });
     expect(server.callsTo("vault:lockNote")).toHaveLength(asked);
     expect(await db().notes.get(account)).toMatchObject({ locked: false, keyEpoch: 2 });
-
-    // The person looks, and locks it.
-    expect(await changeNote(server.client, null, account, "lock", "folder")).toBeNull();
-    expect((await db().notes.get(account))?.locked).toBe(true);
   });
 
-  test("a folder's lock cut short is finished, a note locked before included", async () => {
+  test("a folder's lock refused note by note is finished, a note locked before included", async () => {
     const work = await createFolder({ parentId: null, name: "仕事" });
     const once = await createNote({ folderId: work, title: "一度ロックした" });
     const fresh = await createNote({ folderId: work, title: "新しい" });
     const accepting = acceptingServer();
     expect(await changeNote(accepting.client, null, once, "lock", "note")).toBeNull();
     expect(await changeNote(accepting.client, null, once, "unlock", "note")).toBeNull();
-    expect((await db().notes.get(once))).toMatchObject({ locked: false, keyEpoch: 2 });
+    expect(await db().notes.get(once)).toMatchObject({ locked: false, keyEpoch: 2 });
 
     // The folder's flag goes on; its notes are refused this time.
     const refusing = fakeConvex({
@@ -341,10 +344,84 @@ describe("the repair pass", () => {
     const cut = await lockFolder(refusing.client, null, work);
     expect(cut.pending.map((p) => p.noteId).sort()).toEqual([once, fresh].sort());
 
-    expect(await lockUncovered(accepting.client, null)).toEqual({ finished: 2, arrived: [], left: [] });
+    expect(await lockUncovered(accepting.client, null)).toEqual({ finished: 2, left: [] });
     expect((await db().notes.get(once))?.locked).toBe(true);
     expect((await db().notes.get(fresh))?.locked).toBe(true);
     // Done with: nothing is kept of what was set out to do.
     expect(await getMeta(META.lockIntents, null)).toBeNull();
+  });
+
+  test("a folder's lock that stops part way (offline) is finished, notes not reached included", async () => {
+    const work = await createFolder({ parentId: null, name: "仕事" });
+    const accepting = acceptingServer();
+    const ids: string[] = [];
+    for (const title of ["一", "二", "三"]) {
+      const id = await createNote({ folderId: work, title });
+      // Each locked and unlocked once: a folder unlocked before, locked again.
+      expect(await changeNote(accepting.client, null, id, "lock", "note")).toBeNull();
+      expect(await changeNote(accepting.client, null, id, "unlock", "note")).toBeNull();
+      ids.push(id);
+    }
+    const online = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    let locks = 0;
+    const dropping = fakeConvex({
+      "vault:setFolderLock": () => ({ status: "ok" }),
+      "vault:lockNote": () => {
+        // The network goes once the first note is locked.
+        if (++locks === 1) Object.defineProperty(navigator, "onLine", { value: false, configurable: true });
+        return { status: "ok" };
+      },
+      "attachments:urls": () => ({}),
+    });
+    try {
+      const cut = await lockFolder(dropping.client, null, work);
+      expect(cut).toMatchObject({ done: 1, aborted: "offline" });
+    } finally {
+      if (online) Object.defineProperty(navigator, "onLine", online);
+      else delete (navigator as { onLine?: boolean }).onLine;
+    }
+
+    // Before: the two not reached had no note of the lock, were taken for
+    // notes unlocked elsewhere, and stayed plaintext under the lock.
+    expect(await lockUncovered(accepting.client, null)).toEqual({ finished: 2, left: [] });
+    for (const id of ids) expect((await db().notes.get(id))?.locked).toBe(true);
+  });
+
+  test("a note purged and made again under its id is not the one this device meant to lock", async () => {
+    const work = await createFolder({ parentId: null, name: "仕事" });
+    const meant = await createNote({ folderId: work, title: "予定" });
+    const refusing = fakeConvex({
+      "vault:setFolderLock": () => ({ status: "ok" }),
+      "vault:lockNote": () => ({ status: "rejected", reason: "quotaExceeded" }),
+      "attachments:urls": () => ({}),
+    });
+    await lockFolder(refusing.client, null, work);
+    const row = (await db().notes.get(meant))!;
+    const remote = { ...row, purged: true, seq: 50 };
+    await applyBatch({
+      headSeq: 50, cursor: 50, complete: true, serverTime: Date.now(),
+      folders: [], notes: [remote], updates: [], snapshots: [], attachments: [],
+    } as never);
+    // Made again by the server, plaintext, under the same id and epoch.
+    await applyBatch({
+      headSeq: 51, cursor: 51, complete: true, serverTime: Date.now(),
+      folders: [], notes: [{ ...row, purged: false, title: "予定", seq: 51 }], updates: [], snapshots: [], attachments: [],
+    } as never);
+    const server = acceptingServer();
+
+    expect(await lockUncovered(server.client, null)).toEqual({ finished: 0, left: ["予定"] });
+    expect(server.callsTo("vault:lockNote")).toHaveLength(0);
+  });
+
+  test("a plaintext note moved under a lock from here is locked by it", async () => {
+    const server = acceptingServer();
+    const work = await createFolder({ parentId: null, name: "仕事" });
+    await lockFolder(server.client, null, work);
+    const loose = await createNote({ folderId: null, title: "外" });
+    // Moved without locking first (a quick note saved again into another folder).
+    await moveNote(loose, work);
+
+    expect(await lockUncovered(server.client, null)).toEqual({ finished: 1, left: [] });
+    expect((await db().notes.get(loose))?.locked).toBe(true);
   });
 });

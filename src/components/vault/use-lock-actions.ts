@@ -21,6 +21,7 @@ import {
   resumeUnlockJob,
   unlockFolder,
 } from "@/lib/vault/cascade";
+import { intendLocks } from "@/lib/vault/lock-intents";
 
 const OFFLINE_LOCK = "オフラインのため、いまはロックできません。インターネットに接続してから、もう一度お試しください。";
 const OFFLINE_UNLOCK =
@@ -76,6 +77,8 @@ export function useLockActions() {
     const lockAll = async (noteIds: string[], report: LockReport, onLocked?: (done: number) => void) => {
       const release = vault.hold();
       try {
+        // All of them before the first: those not reached when it stops are finished by the repair pass.
+        await intendLocks(noteIds);
         for (const [index, noteId] of noteIds.entries()) {
           if ((await changeNote(client, engine(), noteId, "lock", "folder", report)) !== null) return false;
           onLocked?.(index + 1);
