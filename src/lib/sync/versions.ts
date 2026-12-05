@@ -121,33 +121,32 @@ export class VersionUnavailableError extends Error {
   }
 }
 
-/** A version of a note, as a document: downloaded, and opened with the vault for a locked note. */
+/**
+ * A version of a note, as a document: downloaded, and opened with the vault
+ * for a locked note. Only a version of `noteId`, the note whose history it
+ * was listed in: one the server says is another note's is refused, so the
+ * lock checked, the key and what the seal names are this note's.
+ */
 export async function openVersion(
   client: ConvexReactClient,
+  noteId: string,
   versionId: Id<"noteVersions">,
 ): Promise<Y.Doc> {
   const got = await client.query(api.versions.get, { versionId });
-  if (!got?.url) throw new VersionUnavailableError("missing");
+  if (!got?.url || got.noteId !== noteId) throw new VersionUnavailableError("missing");
   const response = await fetch(got.url);
   if (!response.ok) throw new VersionUnavailableError("missing");
   let state: Uint8Array = new Uint8Array(await response.arrayBuffer());
+  const note = await db().notes.get(noteId);
   // A locked note's versions are all sealed: its readable ones went with the
   // lock. One unsealed was written by whoever can write to the server.
-  if (!got.iv && (await db().notes.get(got.noteId))?.locked) {
-    throw new VersionUnavailableError("missing");
-  }
+  if (!got.iv && note?.locked) throw new VersionUnavailableError("missing");
   if (got.iv) {
-    const note = await db().notes.get(got.noteId);
     if (!note?.wrappedKey) throw new VersionUnavailableError("missing");
     if (!vault.isUnlocked) throw new VersionUnavailableError("vaultClosed");
     if (note.keyEpoch !== got.keyEpoch) throw new VersionUnavailableError("otherKey");
-    const key = await vault.noteKey(got.noteId, note.keyEpoch, note.wrappedKey);
-    state = await open(
-      key,
-      state,
-      new Uint8Array(got.iv),
-      ctx.noteVersion(got.noteId, got.keyEpoch),
-    );
+    const key = await vault.noteKey(noteId, note.keyEpoch, note.wrappedKey);
+    state = await open(key, state, new Uint8Array(got.iv), ctx.noteVersion(noteId, note.keyEpoch));
   }
   const doc = new Y.Doc();
   Y.applyUpdate(doc, state);

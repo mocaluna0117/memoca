@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { db, resetLocalData } from "@/lib/db";
 import { acquireDoc, flushDoc, releaseDoc } from "@/lib/sync/docs";
-import { keepVersion, openVersion, restoreVersion, stateBeforeEdits } from "@/lib/sync/versions";
+import {
+  VersionUnavailableError,
+  keepVersion,
+  openVersion,
+  restoreVersion,
+  stateBeforeEdits,
+} from "@/lib/sync/versions";
 import { bodyFragment } from "@/lib/sync/ydoc";
 import type { Note } from "@/lib/types";
 import { fakeConvex } from "./helpers/fake-convex";
@@ -128,6 +134,18 @@ describe("a version kept before edits go out", () => {
   });
 });
 
+describe("reading a version", () => {
+  test("only one of the note whose history it is in", async () => {
+    await typed("昔の行", true);
+    const client = server();
+    await keepVersion(client.client, "n1", (await stateBeforeEdits("n1"))!);
+    await expect(openVersion(client.client, "n2", "s1" as never)).rejects.toBeInstanceOf(
+      VersionUnavailableError,
+    );
+    expect(lines(await openVersion(client.client, "n1", "s1" as never))).toEqual(["昔の行"]);
+  });
+});
+
 describe("putting a note back as it was", () => {
   test("makes its body the version's, as an edit to send, and keeps the note as it was first", async () => {
     await typed("昔の行", true);
@@ -136,7 +154,7 @@ describe("putting a note back as it was", () => {
     await typed("あとで足した行", false);
     await db().outbox.clear();
 
-    const version = await openVersion(client.client, "s1" as never);
+    const version = await openVersion(client.client, "n1", "s1" as never);
     expect(lines(version)).toEqual(["昔の行"]);
     await restoreVersion(client.client, "n1", version);
 

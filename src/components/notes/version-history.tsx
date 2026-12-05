@@ -112,7 +112,7 @@ function VersionList({ noteId, onDone }: { noteId: string; onDone: () => void })
     if (!picked) return;
     let current = true;
     const { versionId } = picked;
-    openVersion(client, versionId).then(
+    openVersion(client, noteId, versionId).then(
       (doc) => {
         if (current) setLoaded({ versionId, doc, text: extractText(doc) });
         else doc.destroy();
@@ -122,7 +122,7 @@ function VersionList({ noteId, onDone }: { noteId: string; onDone: () => void })
     return () => {
       current = false;
     };
-  }, [client, picked]);
+  }, [client, noteId, picked]);
 
   const restore = async () => {
     if (!shown || !("doc" in shown) || restoring) return;
