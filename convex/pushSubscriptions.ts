@@ -5,7 +5,35 @@ import { requireUser } from "./lib/user";
 /** The most devices an account has the reminders sent to: the oldest goes past it. */
 const MAX_DEVICES = 20;
 const MAX_ENDPOINT = 2000;
-const MAX_KEY = 200;
+
+/**
+ * The push services browsers subscribe with: Chrome's and those built on it
+ * (FCM), Firefox's, Edge's (WNS) and Safari's. The server sends every
+ * reminder to the address a device gave: any https address, a private one
+ * among them, had the server post to wherever an account liked.
+ */
+const PUSH_HOSTS = ["fcm.googleapis.com", "android.googleapis.com", "web.push.apple.com"];
+const PUSH_HOST_ENDINGS = [".push.services.mozilla.com", ".notify.windows.com", ".push.apple.com"];
+
+/** Whether an address is a push service's, on its usual port. */
+export function isPushService(endpoint: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.port !== "" || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  return PUSH_HOSTS.includes(host) || PUSH_HOST_ENDINGS.some((ending) => host.endsWith(ending));
+}
+
+/**
+ * A subscription's keys, base64url: the device's P-256 key (65 bytes, 87
+ * characters) and its secret (16 bytes, 22), padded or not.
+ */
+const P256DH = /^[A-Za-z0-9_-]{86,87}={0,2}$/;
+const AUTH = /^[A-Za-z0-9_-]{21,22}={0,2}$/;
 
 /** The key the server signs its pushes with (VAPID), public: a device subscribes with it. Null where none is set. */
 export const publicKey = query({
@@ -26,10 +54,10 @@ export const subscribe = mutation({
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
     if (
-      !args.endpoint.startsWith("https://") ||
       args.endpoint.length > MAX_ENDPOINT ||
-      args.p256dh.length > MAX_KEY ||
-      args.auth.length > MAX_KEY
+      !isPushService(args.endpoint) ||
+      !P256DH.test(args.p256dh) ||
+      !AUTH.test(args.auth)
     ) {
       return { status: "rejected" as const, reason: "invalid" as const };
     }

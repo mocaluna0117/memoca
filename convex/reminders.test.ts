@@ -40,10 +40,14 @@ async function signedIn(t: ReturnType<typeof setup>, authId = "authuser_a") {
 
 const reminder = (key: string, at: number, title = "牛乳を買う") => ({ key, at, title, body: "期日 今日 18:00" });
 
+/** Keys shaped as a browser's are: 87 and 22 base64url characters. */
+const keys = (name: string) => ({
+  p256dh: `B${name}`.padEnd(87, "A"),
+  auth: name.padEnd(22, "A"),
+});
 const device = (n: number) => ({
-  endpoint: `https://push.example.com/device-${n}`,
-  p256dh: `p256dh-${n}`,
-  auth: `auth-${n}`,
+  endpoint: `https://fcm.googleapis.com/fcm/send/device-${n}`,
+  ...keys(`d${n}`),
 });
 
 describe("the Todo's reminders", () => {
@@ -147,10 +151,33 @@ describe("the devices reminders are sent to", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].userId).toBe(userId);
 
-    // Not https: turned down.
-    expect(
-      await as.mutation(api.pushSubscriptions.subscribe, { ...device(2), endpoint: "http://push.example.com/x" }),
-    ).toEqual({ status: "rejected", reason: "invalid" });
+    // Not https, not a push service's, or on a port of its own; or keys not
+    // shaped as a browser's: turned down. The server would post to it.
+    for (const endpoint of [
+      "http://fcm.googleapis.com/fcm/send/x",
+      "https://push.example.com/x",
+      "https://10.0.0.1:8443/hang",
+      "https://fcm.googleapis.com:8443/fcm/send/x",
+      "https://fcm.googleapis.com.example.com/x",
+    ]) {
+      expect(await as.mutation(api.pushSubscriptions.subscribe, { ...device(2), endpoint })).toEqual({
+        status: "rejected",
+        reason: "invalid",
+      });
+    }
+    expect(await as.mutation(api.pushSubscriptions.subscribe, { ...device(2), p256dh: "short" })).toEqual({
+      status: "rejected",
+      reason: "invalid",
+    });
+    // Firefox's, Edge's and Safari's are taken.
+    for (const endpoint of [
+      "https://updates.push.services.mozilla.com/wpush/v2/x",
+      "https://wns2-par02p.notify.windows.com/w/?token=x",
+      "https://web.push.apple.com/x",
+    ]) {
+      expect(await as.mutation(api.pushSubscriptions.subscribe, { ...device(2), endpoint })).toEqual({ status: "ok" });
+      await as.mutation(api.pushSubscriptions.unsubscribe, { endpoint });
+    }
 
     // Turned off: gone; another account's is not taken out by it.
     await other.as.mutation(api.pushSubscriptions.unsubscribe, { endpoint: device(1).endpoint });
@@ -165,16 +192,16 @@ describe("the devices reminders are sent to", () => {
     const other = await signedIn(t, "authuser_b");
     await other.as.mutation(api.pushSubscriptions.subscribe, device(1));
     // The address, without the keys only that device has.
-    await as.mutation(api.pushSubscriptions.subscribe, { ...device(1), p256dh: "mine", auth: "mine" });
+    await as.mutation(api.pushSubscriptions.subscribe, { ...device(1), ...keys("mine") });
     const rows = await t.run((ctx) => ctx.db.query("pushSubscriptions").collect());
     expect(rows.map((row) => row.userId).sort()).toEqual([userId, other.userId].sort());
 
     // This account's own, renewed with new keys: the old row goes.
-    await as.mutation(api.pushSubscriptions.subscribe, { ...device(1), p256dh: "renewed", auth: "renewed" });
+    await as.mutation(api.pushSubscriptions.subscribe, { ...device(1), ...keys("renewed") });
     const mine = (await t.run((ctx) => ctx.db.query("pushSubscriptions").collect())).filter(
       (row) => row.userId === userId,
     );
-    expect(mine.map((row) => row.p256dh)).toEqual(["renewed"]);
+    expect(mine.map((row) => row.p256dh)).toEqual([keys("renewed").p256dh]);
   });
 
   test("the public key is the deployment's, and none where none is set", async () => {

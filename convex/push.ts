@@ -6,6 +6,9 @@ import type { Id } from "./_generated/dataModel";
 import { internalAction } from "./_generated/server";
 import { PUSH_TRIES, againAfterMs, worthAgain } from "./lib/pushRetry";
 
+/** How long a push service has to take a reminder. */
+const SEND_TIMEOUT_MS = 10_000;
+
 /** Where a reminder opens, tapped: the quick note's Todo (another page, where `url` says). */
 const OPENS = "/quick?todo=1";
 
@@ -44,7 +47,9 @@ export const send = internalAction({
             { endpoint: device.endpoint, keys: { p256dh: device.p256dh, auth: device.auth } },
             payload,
             // Not shown at all if it cannot be within a day: past its time.
-            { TTL: 24 * 60 * 60, urgency: "high" },
+            // And given up on after a while: a service that never answered
+            // held the send, and every device after it, as long as it liked.
+            { TTL: 24 * 60 * 60, urgency: "high", timeout: SEND_TIMEOUT_MS },
           );
         } catch (error) {
           const status = (error as { statusCode?: number }).statusCode;
