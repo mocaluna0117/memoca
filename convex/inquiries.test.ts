@@ -89,9 +89,23 @@ describe("お問い合わせ", () => {
     await expect(t.mutation(api.inquiries.send, sent("ログインできません", { email: "not an address" }))).rejects.toThrow(
       /メールアドレス/,
     );
+    // Nothing a mailto: link would read as more than the address.
+    for (const email of [
+      "a@example.com?bcc=x%40evil.example",
+      "a@example.com&body=hi",
+      "a%40b@example.com",
+      "a@exa mple.com",
+      "a@example",
+    ]) {
+      await expect(t.mutation(api.inquiries.send, sent("ログインできません", { email }))).rejects.toThrow(
+        /メールアドレス/,
+      );
+    }
+    await t.mutation(api.inquiries.send, sent("ログインできません", { email: " some.one+memo@mail.example.co.jp " }));
     await t.mutation(api.inquiries.send, sent("ログインできません", { email: " someone@example.com " }));
-    const [row] = await admin.as.query(api.inquiries.list, {});
+    const [row, earlier] = await admin.as.query(api.inquiries.list, {});
     expect(row).toMatchObject({ email: "someone@example.com", signedIn: false });
+    expect(earlier).toMatchObject({ email: "some.one+memo@mail.example.co.jp" });
   });
 
   test("empty, too long, or a bot's (the hidden field filled in): none kept", async () => {

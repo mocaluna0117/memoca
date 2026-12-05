@@ -18,7 +18,8 @@ export const publicKey = query({
  * This device asks for the Todo's reminders: its push subscription kept for
  * the account (asked again, as the app opens, it is the same row; one its
  * browser renewed is the new). A device another account had is this one's
- * now.
+ * now: only when the keys are the same too, which only that device has. The
+ * address alone does not take another account's row away.
  */
 export const subscribe = mutation({
   args: { endpoint: v.string(), p256dh: v.string(), auth: v.string() },
@@ -37,10 +38,10 @@ export const subscribe = mutation({
       .withIndex("by_endpoint", (q) => q.eq("endpoint", args.endpoint))
       .take(10);
     for (const row of there) {
-      if (row.userId === user._id && row.p256dh === args.p256dh && row.auth === args.auth) {
-        return { status: "ok" as const };
-      }
-      await ctx.db.delete(row._id);
+      const sameKeys = row.p256dh === args.p256dh && row.auth === args.auth;
+      if (row.userId === user._id && sameKeys) return { status: "ok" as const };
+      // This account's, renewed; or this very device, signed in to this account now.
+      if (row.userId === user._id || sameKeys) await ctx.db.delete(row._id);
     }
     const own = await ctx.db
       .query("pushSubscriptions")

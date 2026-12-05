@@ -159,6 +159,24 @@ describe("the devices reminders are sent to", () => {
     expect(await t.run((ctx) => ctx.db.query("pushSubscriptions").collect())).toHaveLength(0);
   });
 
+  test("another account's device is not taken by its address alone: only with its keys", async () => {
+    const t = setup();
+    const { as, userId } = await signedIn(t);
+    const other = await signedIn(t, "authuser_b");
+    await other.as.mutation(api.pushSubscriptions.subscribe, device(1));
+    // The address, without the keys only that device has.
+    await as.mutation(api.pushSubscriptions.subscribe, { ...device(1), p256dh: "mine", auth: "mine" });
+    const rows = await t.run((ctx) => ctx.db.query("pushSubscriptions").collect());
+    expect(rows.map((row) => row.userId).sort()).toEqual([userId, other.userId].sort());
+
+    // This account's own, renewed with new keys: the old row goes.
+    await as.mutation(api.pushSubscriptions.subscribe, { ...device(1), p256dh: "renewed", auth: "renewed" });
+    const mine = (await t.run((ctx) => ctx.db.query("pushSubscriptions").collect())).filter(
+      (row) => row.userId === userId,
+    );
+    expect(mine.map((row) => row.p256dh)).toEqual(["renewed"]);
+  });
+
   test("the public key is the deployment's, and none where none is set", async () => {
     const t = setup();
     delete process.env.VAPID_PUBLIC_KEY;

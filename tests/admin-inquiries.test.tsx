@@ -16,7 +16,7 @@ vi.mock("convex/react", () => ({
 }));
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
 
-import { AdminInquiries } from "@/components/views/admin-inquiries";
+import { AdminInquiries, replyLink } from "@/components/views/admin-inquiries";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -83,4 +83,15 @@ describe("the admin screen's お問い合わせ", () => {
     await render();
     expect(host.textContent).toContain("まだ届いていません");
   });
+});
+
+test("the reply link writes the address as an address only, an older inquiry's ? and & included", () => {
+  expect(replyLink("guest@example.com")).toBe(
+    `mailto:guest@example.com?subject=${encodeURIComponent("Memoca へのお問い合わせについて")}`,
+  );
+  const link = replyLink("support@help.example?bcc=attacker%40evil.example&body=x");
+  const url = new URL(link);
+  expect(url.searchParams.get("bcc")).toBeNull();
+  expect(url.searchParams.get("body")).toBeNull();
+  expect([...url.searchParams.keys()]).toEqual(["subject"]);
 });

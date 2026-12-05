@@ -7,8 +7,12 @@ import { MAX_EMAIL_LENGTH, MAX_INQUIRY_LENGTH, inquiryFromValidator } from "./li
 import { isAdmin, requireAdmin } from "./lib/admin";
 import { getUser } from "./lib/user";
 
-/** An address, as far as can be told without writing to it. */
-const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/**
+ * An address, as far as can be told without writing to it: letters, digits
+ * and . _ + - before the @, a domain after. Nothing a mailto: link reads as
+ * more than the address (? & = % and the like): an admin answers with one.
+ */
+const ADDRESS = /^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
 
 /** Where an admin's push opens: the admin screen, where the inquiries are. */
 const OPENS = "/app/admin";

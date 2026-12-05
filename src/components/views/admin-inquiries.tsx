@@ -29,6 +29,20 @@ const when = (at: number) =>
  * marked. Each answered by mail (its address opens the mail app), marked
  * read (or unread again), or taken away.
  */
+/**
+ * A mailto: link answering an inquiry: the address's two halves each
+ * written as plain text, so nothing in it (an older inquiry's ? or &) is
+ * read as more of the mail than its address.
+ */
+export function replyLink(address: string): string {
+  const at = address.lastIndexOf("@");
+  const to =
+    at < 0
+      ? encodeURIComponent(address)
+      : `${encodeURIComponent(address.slice(0, at))}@${encodeURIComponent(address.slice(at + 1))}`;
+  return `mailto:${to}?subject=${encodeURIComponent("Memoca へのお問い合わせについて")}`;
+}
+
 export function AdminInquiries() {
   const rows = useQuery(api.inquiries.list);
   const setRead = useMutation(api.inquiries.setRead);
@@ -61,7 +75,7 @@ export function AdminInquiries() {
                   {fresh ? <span className="font-semibold text-primary">未読</span> : null}
                   <time dateTime={new Date(row.createdAt).toISOString()}>{when(row.createdAt)}</time>
                   <a
-                    href={`mailto:${row.email}?subject=${encodeURIComponent("Memoca へのお問い合わせについて")}`}
+                    href={replyLink(row.email)}
                     className="inline-flex items-center gap-1 underline"
                   >
                     <Mail className="size-3" aria-hidden />
