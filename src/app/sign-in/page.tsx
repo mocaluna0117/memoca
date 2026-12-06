@@ -5,12 +5,14 @@ import { ShellSignInCard } from "@/components/auth/shell-sign-in-card";
 import { SignInCard } from "@/components/auth/sign-in-card";
 import { shellAgent } from "@/lib/auth/handoff";
 import { HOME, safeNext } from "@/lib/auth/next";
+import { signInError } from "@/lib/auth/sign-in-errors";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "ログイン" };
 
 export default async function SignInPage({ searchParams }: PageProps<"/sign-in">) {
-  const next = safeNext((await searchParams).next) ?? HOME;
+  const { next: asked, error } = await searchParams;
+  const next = safeNext(asked) ?? HOME;
   // The desktop shell's window, where Google turns a sign-in away.
   const shell = shellAgent((await headers()).get("user-agent"));
   return (
@@ -21,7 +23,7 @@ export default async function SignInPage({ searchParams }: PageProps<"/sign-in">
         shell ? "gap-4 py-5" : "gap-8 py-16",
       )}
     >
-      {shell ? <ShellSignInCard /> : <SignInCard next={next} />}
+      {shell ? <ShellSignInCard /> : <SignInCard next={next} error={signInError(error)} />}
       <p className="max-w-sm text-center text-xs leading-relaxed text-muted-foreground">
         ログインすると
         <Link href="/terms" className="underline underline-offset-2">

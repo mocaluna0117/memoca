@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { authClient, signInWithGoogle } from "@/lib/auth/client";
-import { FRESH_MS, desktopHandoff, handoffLink } from "@/lib/auth/handoff";
+import { FRESH_MS, desktopHandoff, desktopSignIn, handoffLink } from "@/lib/auth/handoff";
 import { forCallback } from "@/lib/auth/next";
 import { cn } from "@/lib/utils";
 
@@ -42,8 +42,12 @@ export function Handoff({
   // computer of their own.
   const [shown, setShown] = useState<"no" | "asking" | "yes">("no");
 
-  /** Google, asked again, comes back here to go on. */
-  const signInAgain = () => signInWithGoogle(forCallback(desktopHandoff({ state, challenge })));
+  /** Google, asked again, comes back here to go on, or to the sign-in page should it fail. */
+  const signInAgain = () =>
+    signInWithGoogle(
+      forCallback(desktopHandoff({ state, challenge })),
+      forCallback(desktopSignIn({ state, challenge })),
+    );
 
   const make = async () => {
     setBusy(true);

@@ -5,6 +5,7 @@ import { components } from "./_generated/api";
 import type { DataModel } from "./_generated/dataModel";
 import authConfig from "./auth.config";
 import { desktopSignIn } from "./lib/desktopSignIn";
+import { signInErrorURL } from "./lib/signInErrors";
 
 const siteUrl = process.env.SITE_URL ?? "http://localhost:3100";
 
@@ -45,6 +46,9 @@ export const createAuth = (ctx: GenericCtx<DataModel>) =>
     account: {
       accountLinking: { enabled: true, trustedProviders: ["google"] },
     },
+    // A sign-in that fails goes back to the page it started from (the
+    // client's errorCallbackURL), or here when that is no longer known.
+    onAPIError: { errorURL: signInErrorURL(siteUrl) },
     user: {
       // Off: an account goes only through users.deleteAccount, which takes the
       // sign-in rows itself (lib/account.ts) and purges the notes and files.

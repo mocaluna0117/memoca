@@ -30,6 +30,7 @@ import type * as lib_quota from "../lib/quota.js";
 import type * as lib_rateLimits from "../lib/rateLimits.js";
 import type * as lib_refs from "../lib/refs.js";
 import type * as lib_seq from "../lib/seq.js";
+import type * as lib_signInErrors from "../lib/signInErrors.js";
 import type * as lib_style from "../lib/style.js";
 import type * as lib_user from "../lib/user.js";
 import type * as lib_versions from "../lib/versions.js";
@@ -74,6 +75,7 @@ declare const fullApi: ApiFromModules<{
   "lib/rateLimits": typeof lib_rateLimits;
   "lib/refs": typeof lib_refs;
   "lib/seq": typeof lib_seq;
+  "lib/signInErrors": typeof lib_signInErrors;
   "lib/style": typeof lib_style;
   "lib/user": typeof lib_user;
   "lib/versions": typeof lib_versions;

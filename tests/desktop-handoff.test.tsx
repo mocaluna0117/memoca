@@ -13,7 +13,7 @@ vi.mock("@/lib/auth/client", () => ({
 }));
 
 import { Handoff } from "@/components/desktop/handoff";
-import { desktopHandoff } from "@/lib/auth/handoff";
+import { desktopHandoff, desktopSignIn } from "@/lib/auth/handoff";
 import { forCallback } from "@/lib/auth/next";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -128,6 +128,7 @@ describe("handing over to the desktop shell", () => {
     expect(h.fetch).not.toHaveBeenCalled();
     expect(h.google).toHaveBeenCalledWith(
       forCallback(desktopHandoff({ state: STATE, challenge: CHALLENGE })),
+      forCallback(desktopSignIn({ state: STATE, challenge: CHALLENGE })),
     );
   });
 

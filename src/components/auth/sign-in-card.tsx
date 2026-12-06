@@ -7,6 +7,7 @@ import { api } from "@convex/_generated/api";
 import { Button } from "@/components/ui/button";
 import { signInWithGoogle } from "@/lib/auth/client";
 import { forCallback } from "@/lib/auth/next";
+import { errorReturn } from "@/lib/auth/sign-in-errors";
 import { t } from "@/lib/i18n/ja";
 
 function GoogleMark() {
@@ -32,8 +33,12 @@ function GoogleMark() {
   );
 }
 
-/** Signing in with Google, to come back to `next` (a path on this site) afterwards. */
-export function SignInCard({ next }: { next: string }) {
+/**
+ * Signing in with Google, to come back to `next` (a path on this site)
+ * afterwards, or to this page should it fail: `error`, what is said of a
+ * sign-in that came back so (lib/auth/sign-in-errors.ts).
+ */
+export function SignInCard({ next, error = null }: { next: string; error?: string | null }) {
   const router = useRouter();
   const status = useQuery(api.users.signupStatus);
   const [busy, setBusy] = useState(false);
@@ -54,7 +59,7 @@ export function SignInCard({ next }: { next: string }) {
     setBusy(true);
     setFailed(false);
     try {
-      await signInWithGoogle(forCallback(next));
+      await signInWithGoogle(forCallback(next), errorReturn(window.location));
     } catch {
       setBusy(false);
       setFailed(true);
@@ -77,6 +82,10 @@ export function SignInCard({ next }: { next: string }) {
       {failed ? (
         <p role="alert" className="text-destructive text-sm">
           ログインを始められませんでした。もう一度お試しください。
+        </p>
+      ) : error && !busy ? (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
         </p>
       ) : null}
 
