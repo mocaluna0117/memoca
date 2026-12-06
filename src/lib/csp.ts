@@ -12,7 +12,10 @@ export const NONCE_HEADER = "x-nonce";
  *
  * Where a page connects to, and what it shows, are left alone: Convex, the
  * desktop app's own channel (ipc:), files from storage, embedded videos and
- * blob: copies all go on as they did.
+ * blob: copies all go on as they did. But no frame: the app has none, and in
+ * the desktop app's Mac windows a frame's page counts as the window going
+ * there, which opens it in the browser, unasked (WebKit asks nothing of a
+ * frame this forbids).
  */
 export function contentSecurityPolicy(nonce: string, dev = false): string {
   return [
@@ -21,6 +24,7 @@ export function contentSecurityPolicy(nonce: string, dev = false): string {
     // Search readings, image encoding and PDF pages, from the site's own files.
     "worker-src 'self' blob:",
     "object-src 'none'",
+    "frame-src 'none'",
     "base-uri 'self'",
     // A form, should one ever get into a page, sends nowhere but here: the
     // app's own forms are handled by their scripts and send nothing.

@@ -503,6 +503,7 @@ fn create(app: &AppHandle, url: Url, shown: bool) -> tauri::Result<()> {
         .background_throttling(BackgroundThrottlingPolicy::Throttle)
         .user_agent(&window::user_agent())
         .initialization_script(window::bridge())
+        .initialization_script(window::stay_home(&window::origin().join("/app").unwrap()))
         // The page's own: files dropped into a note, blocks dragged in it.
         .disable_drag_drop_handler()
         // A click on the window while another app is in use reaches the page

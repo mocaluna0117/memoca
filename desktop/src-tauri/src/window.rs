@@ -168,6 +168,25 @@ pub fn bridge() -> String {
     )
 }
 
+/// Run first in every page a window shows: one not Memoca's is left for
+/// `home` at once, before a script of its own runs. The window is kept from
+/// other sites as it goes (`on_navigation`), but Tauri lets it go to an
+/// address the url crate cannot read without asking (nor says it went, in
+/// `on_page_load`), and a page from elsewhere would be shown as Memoca's,
+/// in a window with no address to see. Only a web page: not the blank page a
+/// window starts with, nor a browser's own error page (sent home, an error
+/// there would be sent home again and again while offline).
+pub fn stay_home(home: &Url) -> String {
+    format!(
+        r#"(() => {{
+  if (location.origin === {origin:?} || !/^https?:$/.test(location.protocol)) return;
+  location.replace({home:?});
+}})();"#,
+        origin = origin().origin().ascii_serialization(),
+        home = home.as_str(),
+    )
+}
+
 /// What a page in one of the windows is given when it asks for the camera,
 /// the microphone, the screen, where the computer is, what the clipboard
 /// holds, and the like: none of them, which Memoca's pages never ask for
@@ -261,6 +280,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .background_throttling(BackgroundThrottlingPolicy::Throttle)
         .user_agent(&user_agent())
         .initialization_script(bridge())
+        .initialization_script(stay_home(&quick_url()))
         // The page's own: images dropped into the quick note.
         .disable_drag_drop_handler()
         // A click on the window while it is not the one in use (pinned and
@@ -951,6 +971,15 @@ mod focus_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_not_memocas_is_sent_home_before_it_runs() {
+        let script = stay_home(&quick_url());
+        assert!(script.contains(r#"location.origin === "https://memoca-app.vercel.app""#));
+        assert!(script.contains(r#"location.replace("https://memoca-app.vercel.app/quick?window=1")"#));
+        // The same origin as the bridge is given on: Memoca's pages stay.
+        assert!(bridge().contains(r#"location.origin !== "https://memoca-app.vercel.app""#));
+    }
 
     #[test]
     fn a_page_is_given_no_camera_microphone_or_the_like() {
