@@ -117,6 +117,7 @@ export const QuickEditor = memo(function QuickEditor({
   onEscape,
   barSlot,
   autoFocus = false,
+  readOnly = false,
   className,
 }: {
   doc: Y.Doc;
@@ -129,6 +130,8 @@ export const QuickEditor = memo(function QuickEditor({
   barSlot: HTMLElement | null;
   /** Into it as it is shown, after what is written. */
   autoFocus?: boolean;
+  /** Shown, not written in: a tab asked about (locked-tab-question). */
+  readOnly?: boolean;
   className?: string;
 }) {
   const { resolvedTheme } = useTheme();
@@ -328,6 +331,7 @@ export const QuickEditor = memo(function QuickEditor({
         editor={editor}
         theme={resolvedTheme === "dark" ? "dark" : "light"}
         className="memoca-editor memoca-quick-editor"
+        editable={!readOnly}
         formattingToolbar={false}
         slashMenu={false}
         sideMenu={false}

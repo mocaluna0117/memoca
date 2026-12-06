@@ -1,6 +1,7 @@
 "use client";
 
 import type { ConvexReactClient } from "convex/react";
+import type * as Y from "yjs";
 import { api } from "@convex/_generated/api";
 import { vault } from "@/lib/crypto/vault";
 import { db, getMeta } from "@/lib/db";
@@ -38,7 +39,8 @@ type Held = { saved: SavedAs | null; text: string; key: string; images: string[]
  * Added only by the device it was last written in, as it was left there,
  * into the note it was saved to then (written-here): a tab is an ordinary
  * note, which the server can write, and what is added goes into the locked
- * note sealed, as the person's own. A tab not so is left for that device.
+ * note sealed, as the person's own. A tab not so is left: the quick note
+ * shows it, and asks whether it goes into the note (tabQuestion).
  *
  * Run by the repair pass (lib/vault/reconcile), so tabs from before, from
  * other devices and from locks done a folder at a time are seen to as well.
@@ -55,12 +57,7 @@ export async function retireLockedTabs(client: ConvexReactClient): Promise<numbe
   for (const tab of tabs) {
     const body = await database.bodies.get(tab.noteId);
     if (Date.now() - Math.max(tab.updatedAt, body?.updatedAt ?? 0) < QUIET_MS) continue;
-    const held = await withDetachedDoc<Held>(tab.noteId, (doc) => ({
-      saved: readSaved(doc),
-      text: extractText(doc),
-      key: quickKey(doc),
-      images: imageUrls(doc),
-    })).catch(() => null);
+    const held = await withDetachedDoc<Held>(tab.noteId, heldIn).catch(() => null);
     if (!held?.saved) continue;
     const note = await database.notes.get(held.saved.noteId);
     if (!note || !note.locked || note.purged) continue;
@@ -73,28 +70,106 @@ export async function retireLockedTabs(client: ConvexReactClient): Promise<numbe
       await addToNote(tab.noteId, note.noteId, held);
     }
 
-    // Its own pictures, while the locked note still shows them, stay: the
-    // note is given copies of its own first. Only the vault can say what a
-    // locked note shows.
-    const own = new Set(
-      (await database.attachments.where("noteId").equals(tab.noteId).toArray())
-        .filter((file) => file.deletedAt === null)
-        .map((file) => file.attachmentId),
-    );
-    if (own.size > 0) {
-      if (!vault.isUnlocked) continue;
-      const shown = await withDetachedDoc(note.noteId, (doc) => attachmentRefs(doc)).catch(
-        () => null,
-      );
-      if (!shown || shown.some((id) => own.has(id))) continue;
-    }
-
-    if (await deleteTab(client, tab.noteId)) {
-      await forgetWrittenHere(tab.noteId);
-      retired += 1;
-    }
+    if ((await retire(client, tab.noteId, note.noteId)) === "deleted") retired += 1;
   }
   return retired;
+}
+
+/**
+ * Deletes a tab whose note is locked, once that note no longer shows the
+ * tab's own pictures: "kept" while it does (the repair pass gives the note
+ * copies of its own first), or while the vault, closed, cannot say, or the
+ * server has not taken the deletion yet.
+ */
+async function retire(
+  client: ConvexReactClient,
+  tabId: string,
+  noteId: string,
+): Promise<"deleted" | "kept"> {
+  // Its own pictures, while the locked note still shows them, stay: the
+  // note is given copies of its own first. Only the vault can say what a
+  // locked note shows.
+  const own = new Set(
+    (await db().attachments.where("noteId").equals(tabId).toArray())
+      .filter((file) => file.deletedAt === null)
+      .map((file) => file.attachmentId),
+  );
+  if (own.size > 0) {
+    if (!vault.isUnlocked) return "kept";
+    const shown = await withDetachedDoc(noteId, (doc) => attachmentRefs(doc)).catch(() => null);
+    if (!shown || shown.some((id) => own.has(id))) return "kept";
+  }
+  if (!(await deleteTab(client, tabId))) return "kept";
+  await forgetWrittenHere(tabId);
+  return "deleted";
+}
+
+/** What reads what a tab holds. */
+const heldIn = (doc: Y.Doc): Held => ({
+  saved: readSaved(doc),
+  text: extractText(doc),
+  key: quickKey(doc),
+  images: imageUrls(doc),
+});
+
+/**
+ * A tab the person is asked about, in the quick note: saved to a note that
+ * is locked now, something written in it since, and not as this device left
+ * it (what this device wrote, the repair pass adds by itself). Such a tab
+ * is kept unencrypted on the server, and what was added to it may be
+ * anyone's, the server's included: so it is shown, and the person says
+ * whether it goes at the end of the locked note or is thrown away. `key` is
+ * what it held when it was shown: only that is moved.
+ */
+export type TabQuestion = { tabId: string; noteId: string; key: string };
+
+/** Whether to ask about a tab, as its document stands now. */
+export async function tabQuestion(tabId: string, doc: Y.Doc): Promise<TabQuestion | null> {
+  const held = heldIn(doc);
+  if (!held.saved) return null;
+  const note = await db().notes.get(held.saved.noteId);
+  if (!note || !note.locked || note.purged) return null;
+  const images = held.images.map((key) => ({ key }));
+  if (!unsaved({ text: held.text, key: held.key, images, saved: held.saved })) return null;
+  if (await leftSoHere(tabId, held.key, note.noteId)) return null;
+  return { tabId, noteId: note.noteId, key: held.key };
+}
+
+/** What became of an answer: done; the tab changed since it was shown (ask again); the vault closed; or not yet. */
+export type TabAnswer = "done" | "changed" | "vaultClosed" | "later";
+
+/** The tab as it is now, if it is still as it was when asked about. */
+async function asAsked(question: TabQuestion): Promise<Held | null> {
+  const held = await withDetachedDoc<Held>(question.tabId, heldIn).catch(() => null);
+  if (!held?.saved || held.key !== question.key || held.saved.noteId !== question.noteId) return null;
+  const note = await db().notes.get(question.noteId);
+  return note?.locked && !note.purged ? held : null;
+}
+
+/** The person says what a tab holds goes at the end of its locked note: added (sealed), and the tab deleted. */
+export async function moveLockedTab(
+  client: ConvexReactClient,
+  question: TabQuestion,
+): Promise<TabAnswer> {
+  if (!vault.isUnlocked) return "vaultClosed";
+  const held = await asAsked(question);
+  if (!held) return "changed";
+  await addToNote(question.tabId, question.noteId, held);
+  // Left, if it cannot go yet, saved as it is now: not asked about again,
+  // and deleted by the repair pass.
+  await retire(client, question.tabId, question.noteId);
+  return "done";
+}
+
+/** The person says a tab of a locked note is to be thrown away: deleted for good, with nothing added. */
+export async function discardLockedTab(
+  client: ConvexReactClient,
+  question: TabQuestion,
+): Promise<TabAnswer> {
+  if (!(await asAsked(question))) return "changed";
+  const own = await db().attachments.where("noteId").equals(question.tabId).count();
+  if (own > 0 && !vault.isUnlocked) return "vaultClosed";
+  return (await retire(client, question.tabId, question.noteId)) === "deleted" ? "done" : "later";
 }
 
 /** Adds what a tab holds at the end of its locked note, and marks the tab saved as it is now. */

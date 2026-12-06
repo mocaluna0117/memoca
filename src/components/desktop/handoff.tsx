@@ -37,7 +37,10 @@ export function Handoff({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
-  const [shown, setShown] = useState(false);
+  // The code, when asked for: first said what it gives, and to whom it is
+  // not to be given, and shown only once the person says it is for a
+  // computer of their own.
+  const [shown, setShown] = useState<"no" | "asking" | "yes">("no");
 
   /** Google, asked again, comes back here to go on. */
   const signInAgain = () => signInWithGoogle(forCallback(desktopHandoff({ state, challenge })));
@@ -96,7 +99,7 @@ export function Handoff({
           デスクトップ版の Memoca を開く
         </a>
         <div className="space-y-2 text-xs leading-relaxed text-muted-foreground">
-          {shown ? (
+          {shown === "yes" ? (
             <>
               <p>
                 デスクトップ版の「コードを貼り付け」の欄にだけ入れてください。ほかの場所に入れたり、人に教えたりしないでください（Memoca
@@ -106,8 +109,24 @@ export function Handoff({
                 {code}
               </code>
             </>
+          ) : shown === "asking" ? (
+            <div role="alert" className="space-y-3 rounded-md border border-destructive/40 p-3 text-foreground">
+              <p className="font-medium">このコードを渡すと、このアカウントのメモをすべて読み書きできるようになります。</p>
+              <p>
+                ご自身のパソコンのデスクトップ版に、ご自身で入れるときだけ表示してください。誰かに頼まれてこのページを開いたなら（Memoca
+                のサポートを名乗る相手も含めて）、表示せずにこのページを閉じてください。Memoca がコードを尋ねることはありません。
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={() => setShown("yes")}>
+                  自分のパソコンに入れるので表示する
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setShown("no")}>
+                  やめる
+                </Button>
+              </div>
+            </div>
           ) : (
-            <Button variant="link" size="sm" onClick={() => setShown(true)}>
+            <Button variant="link" size="sm" onClick={() => setShown("asking")}>
               開かないときは、コードを表示
             </Button>
           )}

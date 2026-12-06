@@ -144,10 +144,11 @@ export type ShellHotkeys = {
 
 /**
  * Why the app turned keys away: not a hotkey; one that would take what is
- * typed (no ⌘, ⌃ or ⌥ held, but for F1 to F24); the other one's keys; or
- * another app's.
+ * typed (no ⌘, ⌃ or ⌥ held, but for F1 to F24); the other one's keys;
+ * another app's; or the keys of what every app does (copy, paste, quit:
+ * from 0.4.25).
  */
-export type HotkeyRefusal = "invalid" | "needsModifier" | "same" | "taken";
+export type HotkeyRefusal = "invalid" | "needsModifier" | "same" | "taken" | "reserved";
 
 export type DeviceUnlockKind = "touchId" | "windowsHello";
 

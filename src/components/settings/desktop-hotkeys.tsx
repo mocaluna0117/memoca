@@ -27,6 +27,10 @@ function refusalText(refusal: string, which: Which, mac: boolean): string {
         : "即席メモのホットキーと同じです。別のキーにしてください。";
     case "taken":
       return "ほかのアプリが使っているキーです。別のキーにしてください。";
+    case "reserved":
+      return mac
+        ? "コピーや貼り付け、終了など、どのアプリでも使う操作のキーです。別のキーにしてください。"
+        : "コピーや貼り付け、閉じるなど、どのアプリでも使う操作のキーです。別のキーにしてください。";
     case "invalid":
       return "このキーはホットキーにできません。別のキーにしてください。";
     default:

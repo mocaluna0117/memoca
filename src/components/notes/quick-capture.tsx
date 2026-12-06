@@ -80,6 +80,7 @@ import {
   useQuickTabs,
 } from "@/lib/quick/draft";
 import { makeTabNote, onSavedChange, readSaved, writeSaved } from "@/lib/quick/tabs";
+import { LockedTabQuestion, useTabQuestion } from "@/components/notes/locked-tab-question";
 import { rememberWrittenHere } from "@/lib/quick/written-here";
 import { wholeBody } from "@/lib/quick/todo";
 import { migrateLocalDrafts } from "@/lib/quick/migrate-drafts";
@@ -637,6 +638,9 @@ function Capture({
   // of its own as it is saved. Shown once all of it is here (see the effect).
   const [doc, setDoc] = useState<Y.Doc | null>(null);
   const docRef = useRef<Y.Doc | null>(null);
+  // Saved to a note locked since, with more written in it elsewhere: asked
+  // about, and not written in meanwhile (locked-tab-question).
+  const [question, askAgain] = useTabQuestion(noteId, doc);
   const editor = useRef<QuickEditorHandle>(null);
   // A file of a locked note pasted in from it may be copied (carried-files).
   useCarriedFiles();
@@ -1023,6 +1027,8 @@ function Capture({
     // One at a time: ⌘ + Enter again while the first waits for an image is
     // not another; a tab's closing, asking, waits for the one under way.
     if (inFlight.current) return inFlight.current;
+    // Asked about (its note locked): nothing saved over the note until answered.
+    if (question !== null) return;
     const body = docRef.current;
     if (!body) return;
     const run = (async () => {
@@ -1311,7 +1317,7 @@ function Capture({
               // The selection stays as it is, for what is selected to be moved.
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void moveToTodo()}
-              disabled={saving || toTodo}
+              disabled={saving || toTodo || question !== null}
               aria-label={t.quick.moveToTodo}
             >
               <ListPlus className="size-4" aria-hidden />
@@ -1322,7 +1328,7 @@ function Capture({
               variant="ghost"
               size="icon"
               onClick={() => picker.current?.click()}
-              disabled={saving}
+              disabled={saving || question !== null}
               aria-label={t.quick.addImage}
             >
               <ImagePlus className="size-4" aria-hidden />
@@ -1360,7 +1366,7 @@ function Capture({
               size="sm"
               className="shrink-0"
               onClick={save}
-              disabled={saving || !changed}
+              disabled={saving || !changed || question !== null}
               aria-keyshortcuts={SAVE_KEYS}
               data-guide="quick-save"
             >
@@ -1386,6 +1392,7 @@ function Capture({
         {/* On a phone, here under the header: the foot of the page is under the keyboard. */}
         {windowed ? null : statusLine}
       </div>
+      {question ? <LockedTabQuestion question={question} onChanged={askAgain} /> : null}
 
       <div
         ref={scroller}
@@ -1410,6 +1417,7 @@ function Capture({
         {doc ? (
           <QuickEditor
             autoFocus
+            readOnly={question !== null}
             doc={doc}
             handle={editor}
             onSave={onSave}

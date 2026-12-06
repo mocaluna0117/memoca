@@ -106,6 +106,16 @@ describe("handing over to the desktop shell", () => {
     expect(host.textContent).not.toContain(CODE);
 
     await press("開かないときは、コードを表示");
+    // First what it gives, and that it is for a computer of their own only.
+    expect(host.querySelector("code")).toBeNull();
+    expect(host.textContent).not.toContain(CODE);
+    expect(host.textContent).toContain("メモをすべて読み書きできるようになります");
+    expect(host.textContent).toContain("Memoca がコードを尋ねることはありません");
+    await press("やめる");
+    expect(host.textContent).not.toContain(CODE);
+
+    await press("開かないときは、コードを表示");
+    await press("自分のパソコンに入れるので表示する");
     expect(host.querySelector("code")?.textContent).toBe(CODE);
     expect(host.textContent).toContain("「コードを貼り付け」の欄にだけ入れてください");
     expect(host.textContent).toContain("人に教えたりしないでください");

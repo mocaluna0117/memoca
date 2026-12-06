@@ -1,3 +1,4 @@
+import { isOwnStorage } from "./media-cache";
 import { shownType } from "./shown-type";
 
 /**
@@ -29,6 +30,37 @@ const EXTENSIONS: Record<string, string> = {
   "text/plain": "txt",
 };
 const KNOWN = new Set([...Object.values(EXTENSIONS), "jpeg"]);
+
+/** Of the other types shown as they are, those a file from elsewhere is saved with an extension of. */
+const OTHER_EXTENSIONS: Record<string, string> = {
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/aac": "aac",
+  "audio/ogg": "ogg",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/webm": "weba",
+  "audio/flac": "flac",
+  "video/ogg": "ogv",
+};
+
+/**
+ * The name a file from elsewhere is saved under: an image pasted from a web
+ * page, say, its address that page's, and its name the one the page gave
+ * it. Named by what it is, never by that name's extension (a picture said
+ * to be 請求書.zip is saved as an image, or as bytes): of a type not shown
+ * as it is, `.bin`.
+ */
+export function outsideName(name: string, type: string): string {
+  const base =
+    name
+      .trim()
+      .replace(/[\\/:]/g, "")
+      .replace(/(?:\.[A-Za-z0-9]{1,8})+$/, "")
+      .replace(/^\.+/, "") || "file";
+  const kind = type.split(";")[0]!.trim().toLowerCase();
+  return `${base}.${EXTENSIONS[kind] ?? OTHER_EXTENSIONS[kind] ?? "bin"}`;
+}
 
 /**
  * The name a file is saved under: its own, with the extension of what it is.
@@ -124,7 +156,9 @@ async function download(href: string, name: string, here: Here): Promise<Opened>
     return DONE;
   }
   const type = shownType(blob.type);
-  const file = new File([blob], nameFor(name, type), { type });
+  // Not this tab's own, nor this account's storage: named by what it is.
+  const elsewhere = !own && !isOwnStorage(url, process.env.NEXT_PUBLIC_CONVEX_URL ?? "");
+  const file = new File([blob], elsewhere ? outsideName(name, type) : nameFor(name, type), { type });
   // A URL of this tab's own already has a type safe to show (attachments.ts).
   const save = () => saveFile(file, here, own ? url.href : null);
 

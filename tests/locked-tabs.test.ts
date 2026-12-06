@@ -6,7 +6,7 @@ import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { copyQuickBody, imageUrls, quickKey } from "@/lib/quick/body";
 import { newTabId } from "@/lib/quick/draft";
-import { retireLockedTabs } from "@/lib/quick/locked-tabs";
+import { discardLockedTab, moveLockedTab, retireLockedTabs, tabQuestion } from "@/lib/quick/locked-tabs";
 import { makeTabNote, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { rememberWrittenHere } from "@/lib/quick/written-here";
 import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
@@ -225,4 +225,70 @@ test("a tab written in a moment ago is left alone, as is every tab with no netwo
   vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
   expect(await retireLockedTabs(convex.client)).toBe(0);
   expect(convex.callsTo("trash:purge")).toHaveLength(0);
+});
+
+test("a tab added to elsewhere is asked about, and moved only as it was shown, into the locked note", async () => {
+  const convex = server();
+  (await prepareVault("correct horse battery staple", FAST_ARGON)).adopt();
+  const { tabId, noteId, tab } = await savedThenLocked(convex, "検査結果");
+  // Added on another device (or by the server): not as this device left it.
+  typeParagraph(tab, "ほかの端末で足した行");
+  await flushDoc(tabId);
+
+  later();
+  // Left by the repair pass.
+  expect(await retireLockedTabs(convex.client)).toBe(0);
+  const question = await tabQuestion(tabId, tab);
+  expect(question).toEqual({ tabId, noteId, key: quickKey(tab) });
+
+  // Changed after it was shown: not moved.
+  typeParagraph(tab, "見せたあとに届いた行");
+  expect(await moveLockedTab(convex.client, question!)).toBe("changed");
+  expect(await withDetachedDoc(noteId, (doc) => extractText(doc))).toBe("検査結果");
+
+  // Asked again, and moved: the tab, all of it as shown, at the end of the
+  // locked note (what was saved of it there twice), the tab deleted.
+  const again = (await tabQuestion(tabId, tab))!;
+  expect(await moveLockedTab(convex.client, again)).toBe("done");
+  expect(await withDetachedDoc(noteId, (doc) => extractText(doc))).toBe(
+    "検査結果\n検査結果\nほかの端末で足した行\n見せたあとに届いた行",
+  );
+  expect(convex.callsTo("trash:purge").map((call) => call.args.noteIds)).toEqual([[tabId]]);
+  await releaseDoc(tabId);
+});
+
+test("a tab asked about can be thrown away, nothing added to the locked note; with the vault closed it cannot be moved", async () => {
+  const convex = server();
+  (await prepareVault("correct horse battery staple", FAST_ARGON)).adopt();
+  const { tabId, noteId, tab } = await savedThenLocked(convex, "検査結果");
+  typeParagraph(tab, "ほかの端末で足した行");
+  await flushDoc(tabId);
+  const question = (await tabQuestion(tabId, tab))!;
+
+  vault.lock();
+  expect(await moveLockedTab(convex.client, question)).toBe("vaultClosed");
+  expect(await discardLockedTab(convex.client, question)).toBe("done");
+  expect(convex.callsTo("trash:purge").map((call) => call.args.noteIds)).toEqual([[tabId]]);
+  expect((await db().notes.get(noteId))!.locked).toBe(true);
+  await releaseDoc(tabId);
+});
+
+test("no tab is asked about while it is as this device left it, saved, or saved to a note not locked", async () => {
+  const convex = server();
+  (await prepareVault("correct horse battery staple", FAST_ARGON)).adopt();
+  const { tabId, noteId, tab } = await savedThenLocked(convex, "検査結果");
+  // Saved as it is.
+  expect(await tabQuestion(tabId, tab)).toBeNull();
+  // Written here: the repair pass adds it by itself.
+  typeParagraph(tab, "この端末で書いた行");
+  await rememberWrittenHere(tabId, quickKey(tab), noteId);
+  expect(await tabQuestion(tabId, tab)).toBeNull();
+  await releaseDoc(tabId);
+
+  const other = newTabId();
+  await makeTabNote(other);
+  const plain = await acquireDoc(other);
+  typeParagraph(plain, "まだ保存していない");
+  expect(await tabQuestion(other, plain)).toBeNull();
+  await releaseDoc(other);
 });

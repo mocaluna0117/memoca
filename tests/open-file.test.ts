@@ -242,8 +242,29 @@ describe("the download button", () => {
       const f = iphone({ type, body: "<script>alert(1)</script>" });
       await downloadFile("https://evil.example/cat.png", "photo.html", f.here);
       expect(f.shared[0]!.type, type).toBe("application/octet-stream");
-      expect(f.shared[0]!.name).toBe("photo.html");
+      expect(f.shared[0]!.name).toBe("photo.bin");
     }
+  });
+
+  test("a file from elsewhere is named by what it is, never by the name a web page gave it", async () => {
+    const cases: [string, string, string][] = [
+      ["application/zip", "請求書.zip", "請求書.bin"],
+      ["application/octet-stream", "../../Library/LaunchAgents/x.plist", "LibraryLaunchAgentsx.bin"],
+      ["image/png", "請求書.app.zip", "請求書.png"],
+      ["audio/mpeg", "曲.command", "曲.mp3"],
+      ["image/jpeg", "", "file.jpg"],
+    ];
+    for (const [type, name, saved] of cases) {
+      const f = fake({ type });
+      await downloadFile("https://elsewhere.example/i", name, f.here);
+      expect(f.saved[0]!.download, name).toBe(saved);
+    }
+  });
+
+  test("a file of this account's storage keeps the name it was given", async () => {
+    const f = fake({ type: "application/zip" });
+    await downloadFile(REMOTE, "資料.zip", f.here);
+    expect(f.saved[0]!.download).toBe("資料.zip");
   });
 
   test("a file from a server this tab may not read opens where it is, with no hold on this window", async () => {
