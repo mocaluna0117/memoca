@@ -126,6 +126,16 @@ describe("the desktop app's hotkeys, in the settings page", () => {
     expect(shown()).toEqual(["⌘M", "⌘K"]);
   });
 
+  test("a key every app uses (from 0.4.25): said so, and left as it was", async () => {
+    refuse = "reserved";
+    await act(async () => root.render(<DesktopHotkeys />));
+    await act(async () => button("変更", 0).click());
+    await press("KeyC", "c", { metaKey: true });
+    expect(calls).toContain("set quick CmdOrCtrl+C");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("どのアプリでも使う操作のキー");
+    expect(shown()).toEqual(["⌘M", "⌘K"]);
+  });
+
   test("Esc stops, the app's hotkeys back, nothing changed", async () => {
     await act(async () => root.render(<DesktopHotkeys />));
     await act(async () => button("変更", 0).click());
