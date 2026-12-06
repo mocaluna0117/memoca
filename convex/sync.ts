@@ -205,6 +205,7 @@ export function publicNote(n: Doc<"notes">) {
     wrappedKey: n.wrappedKey,
     deletedAt: n.deletedAt,
     purged: n.purged,
+    purgedFor: n.purgedFor,
     lastUpdateSeq: n.lastUpdateSeq,
     snapshotSeq: n.snapshotSeq,
     refsThroughSeq: n.refsThroughSeq,

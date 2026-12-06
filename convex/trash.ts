@@ -32,6 +32,7 @@ async function purgeNote(
   note: Doc<"notes">,
   seq: SeqWriter,
   othersReported: () => Promise<boolean>,
+  purgedFor?: "merge",
 ): Promise<number> {
   let freed = 0;
 
@@ -96,6 +97,7 @@ async function purgeNote(
     lastUpdateSeq: 0,
     snapshotSeq: 0,
     sinceSnapshot: { count: 0, bytes: 0 },
+    ...(purgedFor ? { purgedFor } : {}),
     seq: seq.next(),
   });
 
@@ -249,8 +251,16 @@ async function purgeTargets(
   folderIds: string[],
   noteIds: string[],
   trashedAt: Record<string, Stamp> = {},
-): Promise<{ freed: number; progressed: boolean; folderIds: string[]; noteIds: string[] }> {
+  seen: Record<string, Seen> = {},
+): Promise<{
+  freed: number;
+  progressed: boolean;
+  folderIds: string[];
+  noteIds: string[];
+  kept: string[];
+}> {
   let freed = 0;
+  const kept: string[] = [];
   let budget = PURGE_BATCH;
   let progressed = false;
   let full = false;
@@ -341,12 +351,44 @@ async function purgeTargets(
       .query("notes")
       .withIndex("by_user_note", (q) => q.eq("userId", user._id).eq("noteId", noteId))
       .unique();
-    if (!note || note.purged || !stillTrashed(note, trashedAt[noteId])) continue;
-    freed += await purgeNote(ctx, note, seq, othersReported);
+    const asker = seen[noteId];
+    if (!note || note.purged) continue;
+    if (!stillTrashed(note, trashedAt[noteId])) {
+      // Taken out of the trash meanwhile: said so, to one that asks as a merge does.
+      if (asker) kept.push(noteId);
+      continue;
+    }
+    if (asker && (await writtenSince(ctx, note, asker))) {
+      kept.push(noteId);
+      continue;
+    }
+    freed += await purgeNote(ctx, note, seq, othersReported, asker ? "merge" : undefined);
     budget -= 1;
   }
 
-  return { freed, progressed, folderIds: leftFolders, noteIds: leftNotes };
+  return { freed, progressed, folderIds: leftFolders, noteIds: leftNotes, kept };
+}
+
+/** How far the device asking for a purge had a note, and which device it is. */
+type Seen = { through: number; deviceId: string };
+
+/** Edits looked at past what the asking device had: more, and the note is taken as written in. */
+const WRITTEN_PROBE = 200;
+
+/**
+ * Whether a device other than the one asking wrote in a note past what it
+ * had: one of its edits after `through`, or a snapshot past it (the edits
+ * it holds no longer say whose they were).
+ */
+async function writtenSince(ctx: MutationCtx, note: Doc<"notes">, asker: Seen): Promise<boolean> {
+  if (note.snapshotSeq > asker.through) return true;
+  const later = await ctx.db
+    .query("noteUpdates")
+    .withIndex("by_note_seq", (q) =>
+      q.eq("userId", note.userId).eq("noteId", note.noteId).gt("seq", asker.through),
+    )
+    .take(WRITTEN_PROBE);
+  return later.length >= WRITTEN_PROBE || later.some((row) => row.deviceId !== asker.deviceId);
 }
 
 const purgeArgs = {
@@ -357,6 +399,15 @@ const purgeArgs = {
    * clients send nothing, and only what is in the trash here goes.
    */
   trashedAt: v.optional(v.record(v.string(), stampV)),
+  /**
+   * For a note whose words went into another (a quick note's tab put into
+   * another, lib/quick/merge): how far the asking device had it, and which
+   * device it is. Not purged, and named in what is answered (`written`), if
+   * another device wrote in it past that: what it wrote would go with it.
+   * Asked so, a purge is one round: what it did not reach is answered
+   * (`left`), for the device to ask again.
+   */
+  seen: v.optional(v.record(v.string(), v.object({ through: v.number(), deviceId: v.string() }))),
 };
 
 /**
@@ -367,35 +418,43 @@ const purgeArgs = {
 async function purgeRound(
   ctx: MutationCtx,
   user: Doc<"users">,
-  args: { folderIds: string[]; noteIds: string[]; trashedAt?: Record<string, Stamp> },
+  args: {
+    folderIds: string[];
+    noteIds: string[];
+    trashedAt?: Record<string, Stamp>;
+    seen?: Record<string, Seen>;
+  },
   round: number,
-): Promise<{ freed: number; more: boolean }> {
+): Promise<{ freed: number; more: boolean; kept: string[]; left: string[] }> {
   const seq = await openSeq(ctx, user._id);
-  const { freed, progressed, folderIds, noteIds } = await purgeTargets(
+  const { freed, progressed, folderIds, noteIds, kept } = await purgeTargets(
     ctx,
     user,
     seq,
     args.folderIds,
     args.noteIds,
     args.trashedAt,
+    args.seen,
   );
   if (freed > 0) {
     await ctx.db.patch(user._id, { usedBytes: Math.max(0, user.usedBytes - freed) });
   }
   await seq.commit();
   const more = folderIds.length > 0 || noteIds.length > 0;
-  if (!more) return { freed, more };
+  const left = [...folderIds, ...noteIds];
+  // Asked as a merge asks: what is left is the asking device's to ask again.
+  if (!more || args.seen) return { freed, more, kept, left };
   if (!progressed || round >= MAX_PURGE_ROUNDS) {
     console.error("trash: a purge stopped with more left", {
       round,
       folders: folderIds.length,
       notes: noteIds.length,
     });
-    return { freed, more };
+    return { freed, more, kept, left };
   }
-  const left = new Set([...folderIds, ...noteIds]);
+  const leftIds = new Set(left);
   const trashedAt = args.trashedAt
-    ? Object.fromEntries(Object.entries(args.trashedAt).filter(([id]) => left.has(id)))
+    ? Object.fromEntries(Object.entries(args.trashedAt).filter(([id]) => leftIds.has(id)))
     : undefined;
   await ctx.scheduler.runAfter(0, internal.trash.purgeMore, {
     userId: user._id,
@@ -404,7 +463,7 @@ async function purgeRound(
     trashedAt,
     round: round + 1,
   });
-  return { freed, more };
+  return { freed, more, kept, left: [] };
 }
 
 /** Permanent delete from the trash screen. */
@@ -412,7 +471,11 @@ export const purge = mutation({
   args: purgeArgs,
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    if (!withinLimits(args) || Object.keys(args.trashedAt ?? {}).length > 2 * MAX_PURGE_IDS) {
+    if (
+      !withinLimits(args) ||
+      Object.keys(args.trashedAt ?? {}).length > 2 * MAX_PURGE_IDS ||
+      Object.keys(args.seen ?? {}).length > MAX_PURGE_IDS
+    ) {
       throw new ConvexError({ code: "INVALID", message: "削除する項目の指定が正しくありません。" });
     }
     await spend(ctx, "purges", user._id);
@@ -423,10 +486,16 @@ export const purge = mutation({
       folderIds: args.folderIds.slice(0, MAX_PURGE_IDS),
       noteIds: args.noteIds.slice(0, MAX_PURGE_IDS),
     };
-    const { freed, more } = await purgeRound(ctx, user, asked, 1);
+    const { freed, more, kept, left } = await purgeRound(ctx, user, asked, 1);
     const all = args.folderIds.length + args.noteIds.length;
     const taken = asked.folderIds.length + asked.noteIds.length;
-    return { freed, complete: !more && taken === all };
+    // Older clients read only `freed` and `complete`.
+    return {
+      freed,
+      complete: !more && taken === all,
+      kept,
+      left: [...left, ...args.folderIds.slice(MAX_PURGE_IDS), ...args.noteIds.slice(MAX_PURGE_IDS)],
+    };
   },
 });
 

@@ -15,7 +15,7 @@ import {
 import { makeTabNote, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { rememberWrittenHere } from "@/lib/quick/written-here";
 import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
-import { createNote, setNoteTrashed } from "@/lib/sync/mutations";
+import { createNote } from "@/lib/sync/mutations";
 import { FRAGMENT, extractText } from "@/lib/sync/ydoc";
 import { lockNote } from "@/lib/vault/actions";
 import { fakeConvex } from "./helpers/fake-convex";
@@ -147,25 +147,6 @@ test("what was written in the tab after the save goes to the end of the locked n
   expect(
     updates.filter((update) => update.pushed === 0).every((update) => update.iv !== undefined),
   ).toBe(true);
-  expect(convex.callsTo("trash:purge").map((call) => call.args.noteIds)).toEqual([[tabId]]);
-});
-
-test("a tab closed (its note in the trash), something written in it since the save: deleted for good, none of it added to the locked note", async () => {
-  const convex = server();
-  (await prepareVault("correct horse battery staple", FAST_ARGON)).adopt();
-  const { tabId, noteId, tab } = await savedThenLocked(convex, "検査結果");
-  typeParagraph(tab, "捨てた行");
-  await rememberWrittenHere(tabId, quickKey(tab), noteId);
-  await flushDoc(tabId);
-  await releaseDoc(tabId);
-  // Closed, and what was in it thrown away (or put into another tab).
-  await setNoteTrashed(tabId, true);
-
-  later();
-  expect(await retireLockedTabs(convex.client)).toBe(1);
-  const text = await withDetachedDoc(noteId, (doc) => extractText(doc));
-  expect(text).toContain("検査結果");
-  expect(text).not.toContain("捨てた行");
   expect(convex.callsTo("trash:purge").map((call) => call.args.noteIds)).toEqual([[tabId]]);
 });
 

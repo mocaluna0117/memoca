@@ -67,6 +67,186 @@ const trashNote = (
   trash: { deletedAt, ts },
 });
 
+describe("purging a note whose words went into another (a quick note tab put into another)", () => {
+  const update = (opId: string, noteId: string) => ({
+    kind: "update" as const,
+    opId,
+    noteId,
+    keyEpoch: 0,
+    payload: new Uint8Array([1, 2, 3, 4]).buffer,
+  });
+
+  /** A note written in by device-1 (seq of the note, then its edit), and trashed by it. */
+  async function writtenThenTrashed(as: Awaited<ReturnType<typeof signedIn>>) {
+    await as.mutation(api.sync.push, { deviceId: "device-1", ops: [noteOp("c", "n1")] });
+    await as.mutation(api.sync.push, { deviceId: "device-1", ops: [update("u1", "n1")] });
+    const through = (await as.query(api.sync.pull, { since: 0 })).updates.at(-1)!.seq;
+    await as.mutation(api.sync.push, {
+      deviceId: "device-1",
+      ops: [trashNote("tr", "n1", 3000, stamp(3000))],
+    });
+    return through;
+  }
+
+  const purged = (t: ReturnType<typeof setup>) =>
+    t.run(async (ctx) => (await ctx.db.query("notes").first())!.purged);
+
+  test("written in by another device past what the asking one had: kept, and named", async () => {
+    const t = setup();
+    const as = await signedIn(t);
+    const through = await writtenThenTrashed(as);
+    await as.mutation(api.sync.push, { deviceId: "device-2", ops: [update("u2", "n1")] });
+
+    const result = await as.mutation(api.trash.purge, {
+      folderIds: [],
+      noteIds: ["n1"],
+      trashedAt: { n1: stamp(3000) },
+      seen: { n1: { through, deviceId: "device-1" } },
+    });
+    expect(result.kept).toEqual(["n1"]);
+    expect(await purged(t)).toBe(false);
+  });
+
+  test("written in past it only by the asking device: purged", async () => {
+    const t = setup();
+    const as = await signedIn(t);
+    const through = await writtenThenTrashed(as);
+    await as.mutation(api.sync.push, { deviceId: "device-1", ops: [update("u2", "n1")] });
+
+    const result = await as.mutation(api.trash.purge, {
+      folderIds: [],
+      noteIds: ["n1"],
+      trashedAt: { n1: stamp(3000) },
+      seen: { n1: { through, deviceId: "device-1" } },
+    });
+    expect(result.kept).toEqual([]);
+    expect(await purged(t)).toBe(true);
+  });
+
+  test("written in by another device only before what the asking one had: purged", async () => {
+    const t = setup();
+    const as = await signedIn(t);
+    await as.mutation(api.sync.push, { deviceId: "device-1", ops: [noteOp("c", "n1")] });
+    await as.mutation(api.sync.push, { deviceId: "device-2", ops: [update("u1", "n1")] });
+    const through = (await as.query(api.sync.pull, { since: 0 })).updates.at(-1)!.seq;
+    await as.mutation(api.sync.push, {
+      deviceId: "device-1",
+      ops: [trashNote("tr", "n1", 3000, stamp(3000))],
+    });
+
+    const result = await as.mutation(api.trash.purge, {
+      folderIds: [],
+      noteIds: ["n1"],
+      trashedAt: { n1: stamp(3000) },
+      seen: { n1: { through, deviceId: "device-1" } },
+    });
+    expect(result.kept).toEqual([]);
+    expect(await purged(t)).toBe(true);
+  });
+
+  test("its edits folded into a snapshot past what the asking device had: kept, and named", async () => {
+    const t = setup();
+    const as = await signedIn(t);
+    const through = await writtenThenTrashed(as);
+    await t.run(async (ctx) => {
+      const note = (await ctx.db.query("notes").first())!;
+      await ctx.db.patch(note._id, { snapshotSeq: through + 5 });
+    });
+
+    const result = await as.mutation(api.trash.purge, {
+      folderIds: [],
+      noteIds: ["n1"],
+      trashedAt: { n1: stamp(3000) },
+      seen: { n1: { through, deviceId: "device-1" } },
+    });
+    expect(result.kept).toEqual(["n1"]);
+    expect(await purged(t)).toBe(false);
+  });
+
+  test("purged so: its tombstone says why, and a pull says so", async () => {
+    const t = setup();
+    const as = await signedIn(t);
+    const through = await writtenThenTrashed(as);
+
+    await as.mutation(api.trash.purge, {
+      folderIds: [],
+      noteIds: ["n1"],
+      trashedAt: { n1: stamp(3000) },
+      seen: { n1: { through, deviceId: "device-1" } },
+    });
+    const pulled = await as.query(api.sync.pull, { since: 0 });
+    expect(pulled.notes.find((n) => n.noteId === "n1")).toMatchObject({
+      purged: true,
+      purgedFor: "merge",
+    });
+  });
+
+  test("taken out of the trash meanwhile: kept, and named", async () => {
+    const t = setup();
+    const as = await signedIn(t);
+    const through = await writtenThenTrashed(as);
+    await as.mutation(api.sync.push, {
+      deviceId: "device-2",
+      ops: [trashNote("re", "n1", null, stamp(4000, "device-2"))],
+    });
+
+    const result = await as.mutation(api.trash.purge, {
+      folderIds: [],
+      noteIds: ["n1"],
+      trashedAt: { n1: stamp(3000) },
+      seen: { n1: { through, deviceId: "device-1" } },
+    });
+    expect(result.kept).toEqual(["n1"]);
+    expect(await purged(t)).toBe(false);
+  });
+
+  test("more than one round's worth: one round, the rest answered for the device to ask again", async () => {
+    const t = setup();
+    const as = await signedIn(t);
+    const ids = Array.from({ length: 45 }, (_, i) => `n${i}`);
+    await as.mutation(api.sync.push, {
+      deviceId: "device-1",
+      ops: ids.map((id, i) => noteOp(`c${i}`, id)),
+    });
+    await as.mutation(api.sync.push, {
+      deviceId: "device-1",
+      ops: ids.map((id, i) => trashNote(`tr${i}`, id, 3000, stamp(3000))),
+    });
+    const through = (await as.query(api.sync.pull, { since: 0 })).headSeq;
+
+    const result = await as.mutation(api.trash.purge, {
+      folderIds: [],
+      noteIds: ids,
+      trashedAt: Object.fromEntries(ids.map((id) => [id, stamp(3000)])),
+      seen: Object.fromEntries(ids.map((id) => [id, { through, deviceId: "device-1" }])),
+    });
+    expect(result.complete).toBe(false);
+    expect(result.left.length).toBeGreaterThan(0);
+    const scheduled = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+    expect(scheduled).toHaveLength(0);
+    const notes = await t.run((ctx) => ctx.db.query("notes").collect());
+    const gone = notes.filter((n) => n.purged).map((n) => n.noteId);
+    expect([...gone, ...result.left].sort()).toEqual([...ids].sort());
+    expect(gone.length + result.left.length).toBe(ids.length);
+  });
+
+  test("asked without it, as older clients do: purged as before, whoever wrote in it", async () => {
+    const t = setup();
+    const as = await signedIn(t);
+    await writtenThenTrashed(as);
+    await as.mutation(api.sync.push, { deviceId: "device-2", ops: [update("u2", "n1")] });
+
+    await as.mutation(api.trash.purge, {
+      folderIds: [],
+      noteIds: ["n1"],
+      trashedAt: { n1: stamp(3000) },
+    });
+    expect(await purged(t)).toBe(true);
+    const pulled = await as.query(api.sync.pull, { since: 0 });
+    expect(pulled.notes.find((n) => n.noteId === "n1")!.purgedFor).toBeUndefined();
+  });
+});
+
 describe("purging from the trash", () => {
   test("leaves alone a note taken out of the trash on another device meanwhile", async () => {
     const t = setup();

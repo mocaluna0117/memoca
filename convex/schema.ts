@@ -188,6 +188,13 @@ export default defineSchema({
     purged: v.boolean(),
     /** When it was purged; as on folders. */
     purgedAt: v.optional(v.number()),
+    /**
+     * Why it was purged, when it matters to a device that still holds edits
+     * of it not sent: "merge", a quick note tab whose words went into
+     * another (src/lib/quick/merge), what such a device wrote is kept there
+     * as a tab of its own (src/lib/quick/rescue).
+     */
+    purgedFor: v.optional(v.literal("merge")),
     /** seq of the newest row in noteUpdates for this note (0 when none). */
     lastUpdateSeq: v.number(),
     /** `coversThroughSeq` of the current snapshot (0 when none). */
