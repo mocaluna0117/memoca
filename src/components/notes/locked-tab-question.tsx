@@ -59,7 +59,12 @@ export function useTabQuestion(
   const [arrived, setArrived] = useState(0);
   useEffect(() => {
     if (!doc) return;
-    const onUpdate = (_update: Uint8Array, _origin: unknown, _doc: Y.Doc, transaction: Y.Transaction) => {
+    const onUpdate = (
+      _update: Uint8Array,
+      _origin: unknown,
+      _doc: Y.Doc,
+      transaction: Y.Transaction,
+    ) => {
       if (!transaction.local) setArrived((count) => count + 1);
     };
     doc.on("update", onUpdate);
@@ -109,7 +114,8 @@ export function LockedTabQuestion({
     else if (answer === "changed") {
       toast("タブの中身が変わりました。もう一度確かめてください。");
       onChanged();
-    } else if (answer === "vaultClosed") toast.error("金庫が閉じています。金庫を開いてから、もう一度お試しください。");
+    } else if (answer === "vaultClosed")
+      toast.error("金庫が閉じています。金庫を開いてから、もう一度お試しください。");
     else toast("画像の準備が終わっていません。少し待ってから、もう一度お試しください。");
   };
 
@@ -131,7 +137,10 @@ export function LockedTabQuestion({
     });
   const move = () =>
     run(async () =>
-      answered(await moveLockedTab(client, question), "ロックしたメモの最後に移して、タブを閉じました"),
+      answered(
+        await moveLockedTab(client, question),
+        "ロックしたメモの最後に移して、タブを閉じました",
+      ),
     );
   const discard = () =>
     run(async () => {

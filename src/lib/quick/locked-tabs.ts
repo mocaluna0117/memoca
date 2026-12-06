@@ -141,7 +141,8 @@ export type TabAnswer = "done" | "changed" | "vaultClosed" | "later";
 /** The tab as it is now, if it is still as it was when asked about. */
 async function asAsked(question: TabQuestion): Promise<Held | null> {
   const held = await withDetachedDoc<Held>(question.tabId, heldIn).catch(() => null);
-  if (!held?.saved || held.key !== question.key || held.saved.noteId !== question.noteId) return null;
+  if (!held?.saved || held.key !== question.key || held.saved.noteId !== question.noteId)
+    return null;
   const note = await db().notes.get(question.noteId);
   return note?.locked && !note.purged ? held : null;
 }

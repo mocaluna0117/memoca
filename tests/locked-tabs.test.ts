@@ -6,7 +6,12 @@ import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { copyQuickBody, imageUrls, quickKey } from "@/lib/quick/body";
 import { newTabId } from "@/lib/quick/draft";
-import { discardLockedTab, moveLockedTab, retireLockedTabs, tabQuestion } from "@/lib/quick/locked-tabs";
+import {
+  discardLockedTab,
+  moveLockedTab,
+  retireLockedTabs,
+  tabQuestion,
+} from "@/lib/quick/locked-tabs";
 import { makeTabNote, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { rememberWrittenHere } from "@/lib/quick/written-here";
 import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";

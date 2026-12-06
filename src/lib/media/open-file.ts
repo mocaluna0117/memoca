@@ -158,7 +158,9 @@ async function download(href: string, name: string, here: Here): Promise<Opened>
   const type = shownType(blob.type);
   // Not this tab's own, nor this account's storage: named by what it is.
   const elsewhere = !own && !isOwnStorage(url, process.env.NEXT_PUBLIC_CONVEX_URL ?? "");
-  const file = new File([blob], elsewhere ? outsideName(name, type) : nameFor(name, type), { type });
+  const file = new File([blob], elsewhere ? outsideName(name, type) : nameFor(name, type), {
+    type,
+  });
   // A URL of this tab's own already has a type safe to show (attachments.ts).
   const save = () => saveFile(file, here, own ? url.href : null);
 

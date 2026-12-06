@@ -249,7 +249,11 @@ describe("the download button", () => {
   test("a file from elsewhere is named by what it is, never by the name a web page gave it", async () => {
     const cases: [string, string, string][] = [
       ["application/zip", "請求書.zip", "請求書.bin"],
-      ["application/octet-stream", "../../Library/LaunchAgents/x.plist", "LibraryLaunchAgentsx.bin"],
+      [
+        "application/octet-stream",
+        "../../Library/LaunchAgents/x.plist",
+        "LibraryLaunchAgentsx.bin",
+      ],
       ["image/png", "請求書.app.zip", "請求書.png"],
       ["audio/mpeg", "曲.command", "曲.mp3"],
       ["image/jpeg", "", "file.jpg"],
