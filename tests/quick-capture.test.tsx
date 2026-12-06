@@ -6,10 +6,10 @@ import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } fro
 import * as Y from "yjs";
 import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
-import { DRAFT_DELAY_MS, keepDraft, loadTabs, maxTabs, newTabId } from "@/lib/quick/draft";
+import { DRAFT_DELAY_MS, keepDraft, loadTabs, maxTabs, newTabId, showTab } from "@/lib/quick/draft";
 import { QUICK_LIMITS, setQuickLimit } from "@/lib/quick/limits";
 import { imageUrls, quickKey } from "@/lib/quick/body";
-import { SHELL_HIDDEN } from "@/lib/quick/shell";
+import { SHELL_HIDDEN, SHELL_OPEN_TODO } from "@/lib/quick/shell";
 import { readSaved } from "@/lib/quick/tabs";
 import { leftSoHere } from "@/lib/quick/written-here";
 import { TODO_TAB_ID } from "@/lib/quick/todo-id";
@@ -1545,7 +1545,7 @@ describe("the quick note's tabs put together", () => {
     await type("二つ目");
     const second = (await loadTabs(ME)).active;
     const merged = { into: second, tabs: [{ id: first, at: 0 }], added: ["a"] };
-    h.mergeTabs.mockResolvedValue({ kind: "merged", merged });
+    h.mergeTabs.mockResolvedValue({ kind: "merged", merged, kept: [] });
 
     await act(async () => mergeButton()!.click());
     await settle();
@@ -1581,6 +1581,69 @@ describe("the quick note's tabs put together", () => {
     await settle();
     expect(h.toast.error).toHaveBeenCalledWith("「一つ目」は書いたばかりです（少し待つと選べます）。何も変えていません。");
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  test("some put in but left open (changed meanwhile): said so, with 元に戻す", async () => {
+    await render();
+    await type("一つ目");
+    const first = (await loadTabs(ME)).active;
+    await act(async () => newTab().click());
+    await settle();
+    await type("二つ目");
+    const second = (await loadTabs(ME)).active;
+    h.mergeTabs.mockResolvedValue({
+      kind: "merged",
+      merged: { into: second, tabs: [], added: ["a"] },
+      kept: [first],
+    });
+    await act(async () => mergeButton()!.click());
+    await settle();
+    await act(async () => boxes()[0]!.click());
+    await act(async () => inDialog("まとめる（1）").click());
+    await settle();
+    expect(h.toast).toHaveBeenCalledWith(
+      "まとめました。1 個のタブは、まとめているあいだに書き換わったか、閉じられなかったため、開いたままです（中身はこのタブにも入っています）。",
+      expect.objectContaining({ action: expect.objectContaining({ label: "元に戻す" }) }),
+    );
+  });
+
+  test("the tab shown refused as it is pressed (images only into one with nothing in it): said why, the dialog closed", async () => {
+    await render();
+    await type("一つ目");
+    await act(async () => newTab().click());
+    await settle();
+    await type("二つ目");
+    h.mergeTabs.mockResolvedValue({ kind: "intoRefused", why: "empty" });
+    await act(async () => mergeButton()!.click());
+    await settle();
+    await act(async () => boxes()[0]!.click());
+    await act(async () => inDialog("まとめる（1）").click());
+    await settle();
+    expect(h.toast.error).toHaveBeenCalledWith(
+      expect.stringContaining("画像だけのタブは、何も書いていないタブにはまとめられません"),
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  test("the Todo shown from a reminder while it is open: closed, and not open again back on the tab", async () => {
+    await render();
+    await type("一つ目");
+    await act(async () => newTab().click());
+    await settle();
+    await type("二つ目");
+    const second = (await loadTabs(ME)).active;
+    await act(async () => mergeButton()!.click());
+    await settle();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => window.dispatchEvent(new Event(SHELL_OPEN_TODO)));
+    await settle();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => {
+      await showTab(ME, second);
+    });
+    await settle();
+    expect((await loadTabs(ME)).active).toBe(second);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   test("not with the Todo shown", async () => {

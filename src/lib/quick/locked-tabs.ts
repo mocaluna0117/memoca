@@ -36,6 +36,8 @@ type Held = { saved: SavedAs | null; text: string; key: string; images: string[]
  * lost; and it goes only once that note no longer shows the tab's own
  * pictures (the repair pass gives it encrypted copies of them first).
  *
+ * A tab closed is only deleted: what was in it went as the person closed it.
+ *
  * Added only by the device it was last written in, as it was left there,
  * into the note it was saved to then (written-here): a tab is an ordinary
  * note, which the server can write, and what is added goes into the locked
@@ -63,7 +65,11 @@ export async function retireLockedTabs(client: ConvexReactClient): Promise<numbe
     if (!note || !note.locked || note.purged) continue;
 
     const images = held.images.map((key) => ({ key }));
-    if (unsaved({ text: held.text, key: held.key, images, saved: held.saved })) {
+    // A tab closed (in the trash) is gone as the person closed it: what was
+    // in it was thrown away, saved, put into the Todo or into another tab,
+    // not to come back at the end of the note. Only deleted for good.
+    const open = tab.deletedAt === null;
+    if (open && unsaved({ text: held.text, key: held.key, images, saved: held.saved })) {
       // Written only encrypted: with the vault closed, left for when it opens.
       if (!vault.isUnlocked) continue;
       if (!(await leftSoHere(tab.noteId, held.key, note.noteId))) continue;

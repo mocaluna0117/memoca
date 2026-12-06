@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type QuickTab, tabName } from "@/components/notes/quick-tabs";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,7 +34,9 @@ const LOOK_AGAIN_MS = 2_000;
  * このタブにまとめる: the other tabs, in the order the strip has them, each
  * to be chosen, or said why it cannot be now (lib/quick/merge). None chosen
  * at first. What is chosen goes at the end of the tab shown, which says how
- * many images it would hold, past the most it takes.
+ * many images it would hold, past the most it takes. A tab refused as
+ * まとめる is pressed (it changed since it was looked at) is said why, and
+ * no longer chosen.
  */
 export function MergeTabsDialog({
   open,
@@ -51,8 +53,11 @@ export function MergeTabsDialog({
   others: QuickTab[];
   engine: () => SyncEngine | null;
   onCancel: () => void;
-  /** The tabs chosen, in the strip's order: done (the dialog closed by the caller), or not. */
-  onMerge: (ids: string[]) => Promise<void>;
+  /**
+   * The tabs chosen, in the strip's order: done (the dialog closed by the
+   * caller), or not; a tab refused, which and why.
+   */
+  onMerge: (ids: string[]) => Promise<{ tabId: string; why: MergeRefusal } | null | void>;
 }) {
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const [why, setWhy] = useState<ReadonlyMap<string, MergeRefusal | null>>(new Map());
@@ -60,26 +65,37 @@ export function MergeTabsDialog({
   const [busy, setBusy] = useState(false);
   const most = useQuickLimit("images");
   const ids = others.map((tab) => tab.id).join(" ");
+  // What each tab was last found to be, while the dialog is open: those
+  // found ready are not looked at again.
+  const seen = useRef(new Map<string, MergeRefusal | null>());
 
-  // Opened: none chosen; each tab fetched whole, and what may be chosen
-  // looked at, and again a moment later, while it is open.
+  // Opened, or for another tab, or other tabs: none chosen.
+  const opened = open ? `${into.id} ${ids}` : null;
+  const [chosenFor, setChosenFor] = useState(opened);
+  if (chosenFor !== opened) {
+    setChosenFor(opened);
+    setChosen(new Set());
+  }
+
+  // Opened: each tab fetched whole, and what may be chosen looked at, and
+  // again a moment later, while it is open.
   useEffect(() => {
     if (!open) return;
-    setChosen(new Set());
     let current = true;
     const list = ids === "" ? [] : ids.split(" ");
     for (const id of list) void wholeBody(id, engine).catch(() => undefined);
-    const seen = new Map<string, MergeRefusal | null>();
+    const found = new Map<string, MergeRefusal | null>();
+    seen.current = found;
     const look = async () => {
-      const due = list.filter((id) => !seen.has(id) || seen.get(id) !== null);
+      const due = list.filter((id) => !found.has(id) || found.get(id) !== null);
       const [target, ...reasons] = await Promise.all([
         cannotMergeInto(into.id),
         ...due.map((id) => cannotMerge(id).catch((): MergeRefusal => "incomplete")),
       ]);
       if (!current) return;
       setIntoWhy(target ?? null);
-      due.forEach((id, at) => seen.set(id, reasons[at] ?? null));
-      setWhy(new Map(seen));
+      due.forEach((id, at) => found.set(id, reasons[at] ?? null));
+      setWhy(new Map(found));
     };
     void look();
     const timer = setInterval(() => void look(), LOOK_AGAIN_MS);
@@ -97,15 +113,25 @@ export function MergeTabsDialog({
       return next;
     });
   const order = others.map((tab) => tab.id).filter((id) => chosen.has(id));
-  const images =
-    into.images +
-    others.filter((tab) => chosen.has(tab.id)).reduce((sum, tab) => sum + tab.images, 0);
+  const picked = others.filter((tab) => chosen.has(tab.id));
+  const images = into.images + picked.reduce((sum, tab) => sum + tab.images, 0);
+  // Images only, into a tab with nothing in it: refused (lib/quick/merge).
+  const empty =
+    picked.length > 0 &&
+    into.text.trim() === "" &&
+    into.images === 0 &&
+    picked.every((tab) => tab.text.trim() === "");
 
   const merge = async () => {
     if (busy || order.length === 0) return;
     setBusy(true);
     try {
-      await onMerge(order);
+      const refused = await onMerge(order);
+      if (refused) {
+        seen.current.set(refused.tabId, refused.why);
+        setWhy(new Map(seen.current));
+        toggle(refused.tabId, false);
+      }
     } finally {
       setBusy(false);
     }
@@ -118,9 +144,9 @@ export function MergeTabsDialog({
           <DialogTitle>{t.quick.mergeTitle}</DialogTitle>
           <DialogDescription>{t.quick.mergeBody(tabName(into))}</DialogDescription>
         </DialogHeader>
-        {intoWhy === "locked" ? (
+        {intoWhy !== null ? (
           <p role="alert" className="text-sm text-muted-foreground">
-            {t.quick.mergeIntoLocked}
+            {t.quick.mergeIntoWhy[intoWhy]}
           </p>
         ) : others.length === 0 ? (
           <p className="text-sm text-muted-foreground">{t.quick.mergeNone}</p>
@@ -165,7 +191,9 @@ export function MergeTabsDialog({
             })}
           </ul>
         )}
-        {images > most && order.length > 0 ? (
+        {empty ? (
+          <p className="text-xs text-muted-foreground">{t.quick.mergeIntoWhy.empty}</p>
+        ) : images > most && order.length > 0 ? (
           <p className="text-xs text-muted-foreground">{t.quick.mergeOverImages(images, most)}</p>
         ) : null}
         <DialogFooter>
@@ -173,7 +201,7 @@ export function MergeTabsDialog({
             {t.quick.mergeCancel}
           </Button>
           <Button
-            disabled={busy || order.length === 0 || intoWhy !== null}
+            disabled={busy || order.length === 0 || intoWhy !== null || empty}
             onClick={() => void merge()}
           >
             {t.quick.mergeConfirm(order.length)}

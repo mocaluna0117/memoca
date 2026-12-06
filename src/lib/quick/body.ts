@@ -366,16 +366,35 @@ export function appendQuickBodies(froms: readonly Y.Doc[], into: Y.Doc): string[
   return added.map((node) => String(node.getAttribute("id")));
 }
 
-/** Takes the blocks of these ids out of a body, where they are still at its top level: what {@link appendQuickBodies} added. */
+/**
+ * Takes the blocks of these ids out of a body, wherever they are now: what
+ * {@link appendQuickBodies} added, at the top level or since indented under
+ * another block. A block group left empty under a block goes with them (a
+ * block holds a group only with something in it); the body's own is kept,
+ * with an empty line, as an editor's body always has one.
+ */
 export function removeBlocks(doc: Y.Doc, ids: readonly string[]): void {
   const wanted = new Set(ids);
   doc.transact(() => {
-    const group = bodyFragment(doc).toArray().find(isGroup);
-    if (!group) return;
-    for (let at = group.length - 1; at >= 0; at -= 1) {
-      const node = group.get(at);
-      if (node instanceof Y.XmlElement && wanted.has(String(node.getAttribute("id")))) group.delete(at, 1);
-    }
+    const root = bodyFragment(doc).toArray().find(isGroup);
+    if (!root) return;
+    const walk = (group: Y.XmlElement) => {
+      for (let at = group.length - 1; at >= 0; at -= 1) {
+        const node = group.get(at);
+        if (!(node instanceof Y.XmlElement)) continue;
+        if (node.nodeName === "blockContainer" && wanted.has(String(node.getAttribute("id")))) {
+          group.delete(at, 1);
+          continue;
+        }
+        for (const child of node.toArray()) {
+          if (!(child instanceof Y.XmlElement) || !isGroup(child)) continue;
+          walk(child);
+          if (child.length === 0) node.delete(node.toArray().indexOf(child), 1);
+        }
+      }
+    };
+    walk(root);
+    if (root.length === 0) appendBlocks(doc, [{ kind: "line", text: "" }]);
   });
 }
 

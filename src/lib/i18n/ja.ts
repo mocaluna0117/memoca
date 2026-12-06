@@ -152,16 +152,27 @@ export const ja = {
     mergeConfirm: (count: number) => `まとめる（${count}）`,
     mergeCancel: "やめる",
     mergeNone: "まとめられるタブがありません。",
-    mergeIntoLocked: "このタブは保存先のメモがロックされているため、ほかのタブをまとめられません。",
+    mergeIntoWhy: {
+      todo: "Todo のタブには、ほかのタブをまとめられません。",
+      locked: "このタブは保存先のメモがロックされているため、ほかのタブをまとめられません。",
+      gone: "このタブは閉じられたか、まだ用意ができていません。少し待ってから、もう一度お試しください。",
+      empty:
+        "画像だけのタブは、何も書いていないタブにはまとめられません（ほかの端末で、空のタブに見えてしまうため）。文字のあるタブか、画像のタブのどれかを表示してから、まとめてください。",
+    },
     mergeWhy: {
       locked: "保存先のメモがロックされています",
+      saved: "メモに保存したタブです（保存先のメモに書き足してください）",
       incomplete: "まだ全部を読み込めていません",
       writing: "書いたばかりです（少し待つと選べます）",
       uploading: "画像を送っている途中です",
+      unreadable: "中身をそのまま写せない形です",
     },
     mergeOverImages: (count: number, most: number) =>
       `まとめると画像が ${count} 枚になり、上限の ${most} 枚を超えます。超えた分もそのまま残りますが、新しい画像は入れられなくなります。`,
     merged: (count: number) => `${count} 個のタブをまとめました`,
+    // Put in, but left open: changed as they were put together, or not closed.
+    mergedLeft: (count: number, left: number) =>
+      `${count > 0 ? `${count} 個のタブをまとめました。` : "まとめました。"}${left} 個のタブは、まとめているあいだに書き換わったか、閉じられなかったため、開いたままです（中身はこのタブにも入っています）。`,
     mergeRefused: (name: string, why: string) => `「${name}」は${why}。何も変えていません。`,
     // Not 何も変えていません: stopped after it was written, it may have.
     mergeFailed: "まとめる途中で止まりました。このタブと、選んだタブの中身を確かめてください。",

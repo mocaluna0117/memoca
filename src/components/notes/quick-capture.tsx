@@ -402,6 +402,8 @@ function Tabbed({
     setNotice(null);
     // One opened or closed: shown as the tabs are kept, not as asked before.
     setWanted(null);
+    // タブをまとめる is for the tab it was opened on.
+    setMergeOpen(false);
   };
   const show = (id: string) => {
     if (id === active) return;
@@ -435,6 +437,7 @@ function Tabbed({
       setShare(null);
       setNotice(null);
       setWanted(null);
+      setMergeOpen(false);
       void openTodoTab(userKey);
     };
     window.addEventListener(SHELL_OPEN_TODO, clicked);
@@ -463,6 +466,8 @@ function Tabbed({
   // Listened for once; what a key does is read as it is pressed, so the
   // listener is not taken off and put back on each render.
   const onKey = useEffectEvent((event: KeyboardEvent) => {
+    // Not under a dialog: what it asks about stays the tab shown.
+    if (mergeOpen || closing !== null || picking) return;
     const ids = live?.tabs.ids ?? [];
     // The tab shown, though the tabs as kept may not have caught up yet.
     const shown = active ?? undefined;
@@ -512,10 +517,10 @@ function Tabbed({
   /**
    * The tabs chosen (in the strip's order) put into the one shown, and
    * closed (lib/quick/merge), with 元に戻す; or, one not ready, said which
-   * and why, nothing changed.
+   * and why, nothing changed (the dialog told, to say so by it).
    */
   const merge = async (ids: string[]) => {
-    if (!active) return;
+    if (!active) return null;
     const into = active;
     capture.current?.tellNow();
     let result: Awaited<ReturnType<typeof mergeTabs>>;
@@ -524,13 +529,16 @@ function Tabbed({
     } catch {
       setMergeOpen(false);
       toast.error(t.quick.mergeFailed);
-      return;
+      return null;
     }
     if (result.kind === "merged") {
-      const { merged } = result;
+      const { merged, kept } = result;
       moving();
-      setMergeOpen(false);
-      toast(t.quick.merged(merged.tabs.length), {
+      const said =
+        kept.length > 0
+          ? t.quick.mergedLeft(merged.tabs.length, kept.length)
+          : t.quick.merged(merged.tabs.length);
+      toast(said, {
         duration: 10_000,
         action: {
           label: t.quick.undo,
@@ -540,13 +548,16 @@ function Tabbed({
               .catch(() => toast.error(t.quick.mergeUndoFailed)),
         },
       });
-    } else if (result.kind === "refused") {
+      return null;
+    }
+    if (result.kind === "refused") {
       const tab = tabs.find((each) => each.id === result.tabId);
       toast.error(t.quick.mergeRefused(tab ? tabName(tab) : t.quick.newTab, t.quick.mergeWhy[result.why]));
-    } else {
-      setMergeOpen(false);
-      toast.error(t.quick.mergeIntoLocked);
+      return { tabId: result.tabId, why: result.why };
     }
+    setMergeOpen(false);
+    toast.error(t.quick.mergeIntoWhy[result.why]);
+    return null;
   };
 
   if (!ready || !live || !active) return null;

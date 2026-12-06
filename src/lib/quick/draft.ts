@@ -547,13 +547,19 @@ export async function closeTab(userKey: string, tabId: string): Promise<QuickTab
   return tabs;
 }
 
-/** A tab closed a moment ago put back, shown, where it was among the others (for 元に戻す). */
+/**
+ * A tab closed a moment ago put back, shown, where it was among the others
+ * (for 元に戻す). One that was not among this device's (`at` -1: another
+ * device's, never shown here) is only taken out of the trash: shown again
+ * as that device's, not made this one's.
+ */
 export async function restoreTab(userKey: string, tabId: string, at: number): Promise<void> {
   if (isQuickTab(tabId) && (await db().notes.get(tabId))) await setNoteTrashed(tabId, false);
+  if (at < 0) return;
   await changeTabs(userKey, (tabs) => {
     if (tabs.ids.includes(tabId)) return tabs.active === tabId ? tabs : { ...tabs, active: tabId };
     const ids = [...tabs.ids];
-    ids.splice(Math.min(Math.max(at, 0), ids.length), 0, tabId);
+    ids.splice(Math.min(at, ids.length), 0, tabId);
     return { ...tabs, ids, active: tabId };
   });
 }
