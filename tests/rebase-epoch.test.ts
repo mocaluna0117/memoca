@@ -283,19 +283,22 @@ const keptUnderOldKey = () =>
     .updates.filter((update) => update.pushed === 0 && update.keyEpoch === 0)
     .count();
 
-/** Until the edits have been refused, and the engine has nothing it can send. */
-async function refused(engine: SyncEngine, server: Server): Promise<void> {
+/**
+ * Until the edits are no longer to be sent as they are (refused by the
+ * server, or not sent unsealed once the note is locked here), kept here,
+ * and the engine has nothing it can send.
+ */
+async function refused(engine: SyncEngine): Promise<void> {
   await vi.waitFor(async () => {
-    expect(server.refused.length).toBeGreaterThan(0);
+    expect(await keptUnderOldKey()).toBeGreaterThan(0);
     expect(await db().outbox.count()).toBe(0);
     expect(engine.current.pending).toBe(0);
   }, WAIT);
 }
 
-/** Until the edits have been refused and sent again, with nothing left to send. */
-async function resent(engine: SyncEngine, server: Server): Promise<void> {
+/** Until the edits have been sent again as the server expects, with nothing left to send. */
+async function resent(engine: SyncEngine): Promise<void> {
   await vi.waitFor(async () => {
-    expect(server.refused.length).toBeGreaterThan(0);
     expect(await keptUnderOldKey()).toBe(0);
     expect(await db().outbox.count()).toBe(0);
     expect(engine.current.pending).toBe(0);
@@ -320,10 +323,12 @@ describe("edits refused because the note was locked on another device", () => {
     await typeOffline({ keepOpen: false });
     const server = await lockElsewhere();
     const engine = await startEngine(server.client);
-    await resent(engine, server);
+    await resent(engine);
 
     expect(await server.onServer()).toBe(BEFORE + TYPED);
     sentOnceSealed(server);
+    // Never sent unsealed: this device knew of the lock.
+    expect(server.refused).toEqual([]);
     expect(await withDetachedDoc(NOTE, textOf)).toBe(BEFORE + TYPED);
     await storedSealed();
   });
@@ -332,7 +337,7 @@ describe("edits refused because the note was locked on another device", () => {
     await typeOffline({ keepOpen: true });
     const server = await lockElsewhere();
     const engine = await startEngine(server.client);
-    await resent(engine, server);
+    await resent(engine);
 
     expect(await server.onServer()).toBe(BEFORE + TYPED);
     sentOnceSealed(server);
@@ -349,9 +354,10 @@ describe("edits refused because the note was locked on another device", () => {
     const server = await lockElsewhere();
     vault.lock();
     const engine = await startEngine(server.client);
-    await refused(engine, server);
-    // Nothing could be sealed: nothing went again.
+    await refused(engine);
+    // Nothing could be sealed: nothing went, unsealed or not.
     expect(server.accepted).toHaveLength(0);
+    expect(server.refused).toEqual([]);
     expect(await keptUnderOldKey()).toBe(2);
     // Said, and not as edits on their way: and signing out would warn of them.
     await vi.waitFor(() => expect(engine.current.heldForVault).toBe(true), WAIT);
@@ -361,7 +367,7 @@ describe("edits refused because the note was locked on another device", () => {
     // Opening the vault is enough: the engine sends them without being asked.
     await unlockWithPassword(record, PASSWORD);
     expect(await withDetachedDoc(NOTE, textOf)).toBe(BEFORE + TYPED);
-    await resent(engine, server);
+    await resent(engine);
     await vi.waitFor(() => expect(engine.current.heldForVault).toBe(false), WAIT);
 
     expect(await server.onServer()).toBe(BEFORE + TYPED);
@@ -374,7 +380,7 @@ describe("edits refused because the note was locked on another device", () => {
     await typeOffline({ keepOpen: false });
     const server = await lockElsewhere({ heard: false });
     const engine = await startEngine(server.client);
-    await refused(engine, server);
+    await refused(engine);
     // Not sent again under the epoch the server has just refused.
     expect(server.refused).toHaveLength(2);
     expect(server.accepted).toHaveLength(0);
@@ -383,7 +389,7 @@ describe("edits refused because the note was locked on another device", () => {
     await hearOfLock(server.wrapped);
     // The next push, here at once rather than at the next round.
     engine.kick(0);
-    await resent(engine, server);
+    await resent(engine);
 
     expect(await server.onServer()).toBe(BEFORE + TYPED);
     sentOnceSealed(server);
@@ -394,14 +400,14 @@ describe("edits refused because the note was locked on another device", () => {
     await typeOffline({ keepOpen: true });
     const server = await lockElsewhere({ heard: false });
     const engine = await startEngine(server.client);
-    await refused(engine, server);
+    await refused(engine);
     await hearOfLock(server.wrapped);
     // Typed on once the lock is known: stored sealed under epoch 1, and queued.
     const doc = openDoc(NOTE)!;
     doc.getText("t").insert(textOf(doc).length, MORE);
     await flushDoc(NOTE);
     engine.kick(0);
-    await resent(engine, server);
+    await resent(engine);
 
     expect(await server.onServer()).toBe(BEFORE + TYPED + MORE);
     expect(server.accepted).toHaveLength(2);
@@ -417,14 +423,16 @@ describe("edits refused because the note was locked on another device", () => {
     const server = await lockedAndUnlockedElsewhere();
     const engine = await startEngine(server.client);
     await vi.waitFor(() => expect(server.bodiesAsked()).toBe(1), WAIT);
-    await refused(engine, server);
-    // Not sealed under the epoch this device knew, which the server has left.
-    expect(server.refused.every((op) => op.keyEpoch === 0 && op.iv === undefined)).toBe(true);
+    await refused(engine);
+    // Not sent unsealed while this device takes the note for locked, nor
+    // sealed under the epoch it knew, which the server has left.
+    expect(server.refused).toEqual([]);
+    expect(server.accepted).toHaveLength(0);
     expect(await keptUnderOldKey()).toBe(2);
 
     await hearOfUnlock();
     engine.kick(0);
-    await resent(engine, server);
+    await resent(engine);
 
     expect(await server.onServer()).toBe(BEFORE + TYPED);
     expect(server.accepted).toHaveLength(1);
@@ -438,7 +446,7 @@ describe("edits refused because the note was locked on another device", () => {
     const server = await lockedAndUnlockedElsewhere();
     const engine = await startEngine(server.client);
     await vi.waitFor(() => expect(server.bodiesAsked()).toBe(1), WAIT);
-    await refused(engine, server);
+    await refused(engine);
 
     for (let round = 0; round < 3; round += 1) {
       engine.kick(0);

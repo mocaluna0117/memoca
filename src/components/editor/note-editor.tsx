@@ -276,7 +276,8 @@ function EditorSurface({
     async (url: string) => {
       const id = idFromRef(url);
       if (!id) return url;
-      return (await resolveAttachment(client, id)) ?? url;
+      const forLocked = latest.current.locked ? "wait" : "no";
+      return (await resolveAttachment(client, id, { forLocked })) ?? url;
     },
     [client],
   );
@@ -393,7 +394,7 @@ function EditorSurface({
   const loadImage = useCallback(
     async (url: string) => {
       const id = idFromRef(url);
-      if (id) return loadAttachmentBlob(client, id);
+      if (id) return loadAttachmentBlob(client, id, { forLocked: latest.current.locked ? "now" : "no" });
       return (await fetch(url)).blob();
     },
     [client],

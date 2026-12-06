@@ -6,11 +6,19 @@ import { api } from "@convex/_generated/api";
 import { vault } from "@/lib/crypto/vault";
 import { db, getMeta, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
-import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
+import {
+  acquireDoc,
+  flushDoc,
+  releaseDoc,
+  withDetachedDoc,
+  withDocFromStorage,
+  writeUnseen,
+} from "@/lib/sync/docs";
 import { attachmentRefs, bodyFragment } from "@/lib/sync/ydoc";
 import { plainCopyConsented } from "@/lib/vault/plain-consent";
 import type { Attachment, Folder, Note } from "@/lib/types";
 import { lockCoverage, needsLock } from "@/lib/vault/model";
+import { addSealedFiles, recordKeyOf, sealFiles, sealedFilesIn } from "@/lib/vault/sealed-record";
 import {
   type Allowance,
   UPLOADABLE_FILE_TYPES,
@@ -152,13 +160,17 @@ export function rewriteRefInDoc(doc: Y.Doc, from: string, to: string): number {
 
 /**
  * The document's state with every swap made, and the files it now points at
- * that it did not before: what a lock seals. The document itself is left as
- * it is.
+ * that it did not before: what a lock seals. `then` writes more in the same
+ * copy (the lock's record). The document itself is left as it is.
  */
-export function withSwaps(doc: Y.Doc, swaps: Swap[]): { state: Uint8Array; used: Set<string> } {
+export function withSwaps(
+  doc: Y.Doc,
+  swaps: Swap[],
+  then?: (copy: Y.Doc, used: Set<string>) => void,
+): { state: Uint8Array; used: Set<string> } {
   const state = Y.encodeStateAsUpdate(doc);
   const used = new Set<string>();
-  if (swaps.length === 0) return { state, used };
+  if (swaps.length === 0 && !then) return { state, used };
   const copy = new Y.Doc();
   try {
     Y.applyUpdate(copy, state);
@@ -166,6 +178,7 @@ export function withSwaps(doc: Y.Doc, swaps: Swap[]): { state: Uint8Array; used:
       for (const swap of swaps) {
         if (rewriteRefInDoc(copy, swap.from, swap.to) > 0) used.add(idFromRef(swap.to)!);
       }
+      then?.(copy, used);
     });
     return { state: Y.encodeStateAsUpdate(copy), used };
   } finally {
@@ -231,12 +244,19 @@ type Foreign = { row: Attachment } | { unknown: string };
  * The files a note shows that belong to another note. A file another locked
  * note owns counts too: unlocking that note would turn it back to plaintext
  * under this one. A file this device has no row for yet counts as unknown.
+ * `own`: those a locked note's sealed record says are its own, never another's.
  */
-export async function foreignFiles(noteId: string, attachmentIds: string[]): Promise<Foreign[]> {
+export async function foreignFiles(
+  noteId: string,
+  attachmentIds: string[],
+  own: ReadonlySet<string> = new Set(),
+): Promise<Foreign[]> {
   if (attachmentIds.length === 0) return [];
   const rows = await db().attachments.bulkGet(attachmentIds);
   const found: Foreign[] = [];
   rows.forEach((row, index) => {
+    // The note's own by its sealed record, whatever its row says.
+    if (own.has(attachmentIds[index]!)) return;
     if (!row) found.push({ unknown: attachmentIds[index]! });
     else if (row.deletedAt === null && row.noteId !== noteId) found.push({ row });
   });
@@ -286,7 +306,11 @@ async function planCopies(
   noteId: string,
   shownIds: string[],
   allowance: Allowance | null,
-  { forLock = false, plain = false }: { forLock?: boolean; plain?: boolean } = {},
+  {
+    forLock = false,
+    plain = false,
+    own,
+  }: { forLock?: boolean; plain?: boolean; own?: ReadonlySet<string> } = {},
 ): Promise<Plan> {
   const database = db();
   const outcome = { ...NONE };
@@ -304,7 +328,7 @@ async function planCopies(
       shown.add(id);
     }
   }
-  const foreign = await foreignFiles(noteId, [...shown]);
+  const foreign = await foreignFiles(noteId, [...shown], own);
 
   // A file this device has not heard of yet may be one the server holds:
   // copied later, once its row has arrived. Only a locked note asks now: for
@@ -388,7 +412,9 @@ async function planCopies(
         leave("tooLarge");
         continue;
       }
-      const loaded = await load(client, row);
+      // Into a note locked, or being locked: only once every locked note's
+      // record is read here, as the row may be another's sealed file.
+      const loaded = await load(client, row, plain ? undefined : "now");
       if (loaded === "gone") {
         gone.add(row.attachmentId);
         continue;
@@ -421,6 +447,8 @@ async function planCopies(
         // for a pass that then stops would be decrypted bytes on the server
         // that nothing shows.
         heldForLock: forLock || plain,
+        // In the note's record in the edit that points it at the copy.
+        recordedByCaller: true,
       });
       queued += loaded.size + added;
       copies.push({ from: refFor(row.attachmentId), to: ref });
@@ -536,15 +564,30 @@ async function copyOnce(
     database.folders.toArray(),
   ]);
   if (!note || !wanted(note, folders, plain)) return NONE;
+  const recordKey = note.locked && note.wrappedKey ? await recordKeyOf(note) : null;
+  if (!plain && !recordKey) return NONE;
   const ids = await withDetachedDoc(noteId, (doc) => attachmentRefs(doc));
+  // What the note's sealed record says are its own, from storage alone.
+  if (recordKey) await flushDoc(noteId);
+  const own = new Set(
+    recordKey ? await withDocFromStorage(noteId, (doc) => sealedFilesIn(doc, recordKey)) : [],
+  );
   // Read without its key, a locked note comes out empty: nothing to go on.
   if (!vault.isUnlocked || ids.length === 0) return NONE;
 
-  const plan = await planCopies(client, noteId, ids, allowance, { plain });
+  const plan = await planCopies(client, noteId, ids, allowance, { plain, own });
   // Copies staged but not pointed at: taken back at the end.
   const unused = new Set(plan.copies.map((copy) => idFromRef(copy.to)!));
   try {
     if (plan.copies.length === 0 && plan.restores.length === 0) return plan.outcome;
+    // Sealed now: the edit below cannot wait.
+    const sealed =
+      !plain && recordKey
+        ? await sealFiles(
+            recordKey,
+            plan.copies.map((copy) => idFromRef(copy.to)!),
+          )
+        : null;
     const doc = await acquireDoc(noteId);
     try {
       // Read again with the document open, and nothing awaited from here to
@@ -555,11 +598,21 @@ async function copyOnce(
         database.notes.get(noteId),
         database.folders.toArray(),
       ]);
-      if (!now || !wanted(now, foldersNow, plain) || !vault.isUnlocked) {
+      if (
+        !now ||
+        !wanted(now, foldersNow, plain) ||
+        !vault.isUnlocked ||
+        (!plain && now.keyEpoch !== recordKey?.epoch)
+      ) {
         plan.outcome.pending += plan.copies.length;
         return plan.outcome;
       }
+      if (sealed) writeUnseen(doc, noteId, recordKey!.epoch);
       doc.transact(() => {
+        // A locked note's copies are its own: in its sealed record, written
+        // first in the edit that points it at them, so that the rest of the
+        // edit is not taken in anywhere without it (see vault/sealed-record).
+        if (sealed) addSealedFiles(doc, sealed);
         for (const swap of plan.restores) rewriteRefInDoc(doc, swap.from, swap.to);
         for (const copy of plan.copies) {
           if (rewriteRefInDoc(doc, copy.from, copy.to) > 0) {
@@ -680,9 +733,10 @@ export async function settleHeldCopies(
 async function load(
   client: ConvexReactClient,
   row: Attachment,
+  forLocked?: "now",
 ): Promise<Blob | "gone" | "pending"> {
   try {
-    const blob = await loadAttachmentBlob(client, row.attachmentId);
+    const blob = await loadAttachmentBlob(client, row.attachmentId, { forLocked });
     unavailableSince.delete(row.attachmentId);
     return blob;
   } catch {

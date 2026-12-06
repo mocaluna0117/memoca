@@ -95,16 +95,13 @@ describe("locking a folder", () => {
     expect(server.callsTo("vault:lockNote")).toHaveLength(2);
   });
 
-  test("waits for a note's plain files to finish uploading before asking again", async () => {
+  test("waits for a note's plain files to finish uploading before asking", async () => {
     const seen: number[] = [];
     const server = fakeConvex({
       "vault:setFolderLock": () => ({ status: "ok" }),
       "vault:lockNote": async () => {
         seen.push(await db().pendingUploads.count());
-        if (seen.length > 1) return { status: "ok" };
-        // Uploaded a moment later.
-        setTimeout(() => void db().pendingUploads.clear(), 600);
-        return { status: "rejected", reason: "uploadPending" };
+        return { status: "ok" };
       },
       "attachments:urls": () => ({}),
     });
@@ -112,9 +109,11 @@ describe("locking a folder", () => {
     const noteId = await createNote({ folderId: work, title: "A" });
     await db().outbox.clear();
     await db().pendingUploads.put(waitingUpload("plain", noteId, false));
+    // Uploaded a moment later.
+    setTimeout(() => void db().pendingUploads.clear(), 600);
 
     expect(await lockFolder(server.client, null, work)).toMatchObject({ done: 1, pending: [] });
-    expect(seen).toEqual([1, 0]);
+    expect(seen).toEqual([0]);
   });
 
   test("an encrypted file on its way does not hold the next try up", async () => {
@@ -297,6 +296,9 @@ describe("the repair pass", () => {
     const late = await createNote({ folderId: work, title: "あとから" });
     const written = (await db().notes.get(late))!;
     await db().notes.put({ ...written, locked: false, keyEpoch: 0, wrappedKey: undefined, title: "あとから" });
+    // Made elsewhere: nothing of it written here (not the record a note made here in a locked folder has).
+    await db().updates.where("noteId").equals(late).delete();
+    await db().outbox.clear();
     const asked = server.callsTo("vault:lockNote").length;
 
     // Before: locked here, the server's text sealed as the person's.

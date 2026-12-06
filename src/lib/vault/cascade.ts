@@ -9,11 +9,18 @@ import { stamp } from "@/lib/sync/clock";
 import type { Stamp } from "@/lib/types";
 import { flushAll } from "@/lib/sync/docs";
 import type { SyncEngine } from "@/lib/sync/engine";
-import { lockNote, unlockNote, uploadsUnderWay } from "./actions";
+import { type FolderUnlock, lockNote, unlockNote, uploadsUnderWay } from "./actions";
 import { noteName } from "@/lib/note-name";
-import { dropIntents, intendLocks, lockIntents } from "./lock-intents";
+import { dropIntents, intendLocks, intendedFolder, lockIntents } from "./lock-intents";
 import { settleHeldUnlock } from "./unlock-proof";
-import { lockCoverage, needsLock, planFolderLock, planFolderUnlock } from "./model";
+import {
+  coveringFolderOf,
+  lockCoverage,
+  needsLock,
+  planFolderLock,
+  planFolderUnlock,
+} from "./model";
+import { queueLockMoves, settleLockMoves } from "./record-writes";
 
 export type CascadeResult = {
   total: number;
@@ -26,6 +33,18 @@ export type CascadeResult = {
   failed?: string;
   /** Unlocking only: notes left locked on purpose. */
   kept?: number;
+  /**
+   * A folder's unlock only: notes it would have taken off whose sealed
+   * record says nothing of what keeps them locked (locked before records
+   * were kept). Left locked, for the person to see named and decide
+   * ({@link unlockUnrecorded}).
+   */
+  unrecorded?: string[];
+  /**
+   * An unlock taken up again: as {@link unrecorded}, for each folder whose
+   * unlock it finished.
+   */
+  asks?: { folderId: string; noteIds: string[] }[];
   /**
    * Locking only: files copied in from other notes that could not be given
    * an encrypted copy yet, and are still readable where they are.
@@ -45,7 +64,13 @@ type Progress = (done: number, total: number) => void;
  * then unlocked again, by anyone), the stamp differs and the job is let go:
  * resumed after a lock, it took off the lock the person had put back.
  */
-type UnlockJob = { folderId: string; noteIds: string[]; lockTs?: Stamp };
+type UnlockJob = {
+  folderId: string;
+  noteIds: string[];
+  lockTs?: Stamp;
+  /** Of them, those with no record the person has said may come unlocked. */
+  unrecorded?: string[];
+};
 
 const sameStamp = (a: Stamp | undefined, b: Stamp | undefined) =>
   a !== undefined && b !== undefined && a.t === b.t && a.d === b.d;
@@ -134,10 +159,20 @@ export async function changeNote(
   direction: "lock" | "unlock",
   origin: "note" | "folder",
   report?: LockReport,
+  /**
+   * Locking for a folder's lock: which (the person's choice, written in the
+   * note's sealed record; vault/actions lockOnce). Unlocking for one: which.
+   */
+  forFolder?: { lock?: string | null; unlock?: FolderUnlock },
 ): Promise<string | null> {
   let reason = "unknown";
-  // Before anything can stop it: what is left is finished by the repair pass.
-  if (direction === "lock") await intendLocks([noteId]);
+  // Before anything can stop it: what is left is finished by the repair pass,
+  // for the lock it was set out for (none said: the one written down then).
+  let lockFor: string | null = null;
+  if (direction === "lock") {
+    await intendLocks([noteId], forFolder?.lock ?? null);
+    lockFor = forFolder?.lock ?? (await intendedFolder(noteId));
+  }
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (!vault.isUnlocked) throw new CascadeAbort("vaultClosed");
     if (typeof navigator !== "undefined" && !navigator.onLine) throw new CascadeAbort("offline");
@@ -145,8 +180,8 @@ export async function changeNote(
     try {
       outcome =
         direction === "lock"
-          ? await lockNote(client, noteId, { origin })
-          : await unlockNote(client, noteId);
+          ? await lockNote(client, noteId, { origin, folder: lockFor })
+          : await unlockNote(client, noteId, forFolder?.unlock);
     } catch (cause) {
       if (cause instanceof VaultLockedError) throw new CascadeAbort("vaultClosed");
       // A failed fetch of an attachment or an upload: the network is gone.
@@ -193,15 +228,22 @@ async function runNotes(
   noteIds: string[],
   direction: "lock" | "unlock",
   onProgress?: Progress,
+  /** Unlocking for a folder's unlock: which, for each note. */
+  forFolder?: (noteId: string) => FolderUnlock,
+  /** Locking for a folder's lock: which (none said: each as written down, vault/lock-intents). */
+  lockFor: string | null = null,
 ): Promise<Pick<CascadeResult, "done" | "pending" | "aborted" | "copiesLeft">> {
   const pending: CascadeResult["pending"] = [];
   const report: LockReport = { copiesLeft: 0 };
   let done = 0;
   // All of them before the first: those not reached when it stops are finished by the repair pass.
-  if (direction === "lock") await intendLocks(noteIds);
+  if (direction === "lock") await intendLocks(noteIds, lockFor);
   for (const [index, noteId] of noteIds.entries()) {
     try {
-      const reason = await changeNote(client, engine, noteId, direction, "folder", report);
+      const reason = await changeNote(client, engine, noteId, direction, "folder", report, {
+        lock: lockFor,
+        unlock: forFolder?.(noteId),
+      });
       if (reason) pending.push({ noteId, reason });
       else done += 1;
     } catch (cause) {
@@ -241,7 +283,7 @@ export async function lockFolder(
 
       const noteIds = planFolderLock(folderId, await database.folders.toArray(), await database.notes.toArray());
       onProgress?.(0, noteIds.length);
-      const run = await runNotes(client, engine, noteIds, "lock", onProgress);
+      const run = await runNotes(client, engine, noteIds, "lock", onProgress, undefined, folderId);
       return { total: noteIds.length, ...run };
     } finally {
       release();
@@ -269,6 +311,8 @@ export async function unlockFolder(
       const database = db();
       const folder = await database.folders.get(folderId);
       if (!folder) return { total: 0, done: 0, pending: [], failed: "unknownFolder" };
+      // The person's moves written in the records first, those that can be.
+      await settleLockMoves().catch(() => 0);
       // Planned while the flag is still on: that is what tells a note the
       // folder locked apart from one locked by hand.
       const plan = planFolderUnlock(folderId, await database.folders.toArray(), await database.notes.toArray());
@@ -280,9 +324,109 @@ export async function unlockFolder(
       await saveJob(folderId, plan.unlock, ts);
 
       onProgress?.(0, plan.unlock.length);
-      const run = await runNotes(client, engine, plan.unlock, "unlock", onProgress);
-      await saveJob(folderId, run.pending.map((p) => p.noteId), ts);
-      return { total: plan.unlock.length, kept: plan.keep.length, ...run };
+      const run = await runNotes(client, engine, plan.unlock, "unlock", onProgress, () => ({
+        folder: folderId,
+      }));
+      const { left, unrecorded, notThisLock } = sortOut(run.pending);
+      await saveJob(folderId, left.map((p) => p.noteId), ts);
+      await handOver(folderId, plan.keep);
+      return {
+        ...run,
+        total: plan.unlock.length - unrecorded.length - notThisLock,
+        kept: plan.keep.length + notThisLock,
+        pending: left,
+        unrecorded,
+      };
+    } finally {
+      release();
+    }
+  });
+  return result ?? { total: 0, done: 0, pending: [], failed: "busy" };
+}
+
+/**
+ * What a folder's unlock left locked: on purpose, by the notes' records
+ * (another lock's, or locked by hand), and for the person to decide (no
+ * record); the rest, still to do.
+ */
+function sortOut(pending: CascadeResult["pending"]) {
+  const unrecorded = pending.filter((p) => p.reason === "unrecorded").map((p) => p.noteId);
+  const notThisLock = pending.filter((p) => p.reason === "notThisLock").length;
+  const left = pending.filter((p) => p.reason !== "unrecorded" && p.reason !== "notThisLock");
+  return { left, unrecorded, notThisLock };
+}
+
+/**
+ * Notes a folder's unlock left locked because another folder's lock still
+ * covers them: those whose record says this folder's lock kept them locked
+ * now say the other's, which is what keeps them so (one the record says
+ * nothing of, or "note", is left as it is). Written when each can be read
+ * (vault/record-writes).
+ */
+async function handOver(folderId: string, kept: string[]) {
+  const database = db();
+  const coverage = lockCoverage(await database.folders.toArray());
+  const notes = await database.notes.bulkGet(kept);
+  await queueLockMoves(
+    notes.flatMap((note) => {
+      const cover = note ? coveringFolderOf(note, coverage) : null;
+      return note && cover && cover !== folderId
+        ? [{ noteId: note.noteId, from: folderId, to: cover, epoch: note.keyEpoch }]
+        : [];
+    }),
+  );
+}
+
+/**
+ * Takes off, for a folder's unlock, the notes it left locked as having no
+ * record ({@link CascadeResult.unrecorded}), now that the person has seen
+ * them named and said so. Only those still inside the folder, its lock off,
+ * and no other lock covering them: as when the folder's unlock was planned.
+ */
+export async function unlockUnrecorded(
+  client: ConvexReactClient,
+  engine: SyncEngine | null,
+  folderId: string,
+  noteIds: string[],
+  onProgress?: Progress,
+): Promise<CascadeResult> {
+  const result = await exclusive(async (): Promise<CascadeResult> => {
+    const release = vault.hold();
+    try {
+      if (!navigator.onLine) return { total: 0, done: 0, pending: [], aborted: "offline" };
+      const database = db();
+      const folders = await database.folders.toArray();
+      const folder = folders.find((f) => f.folderId === folderId);
+      if (!folder || lockCoverage(folders).has(folderId)) {
+        return { total: 0, done: 0, pending: [], failed: "relocked" };
+      }
+      // As the folder's unlock plans it, the folder still locked.
+      const plan = planFolderUnlock(
+        folderId,
+        folders.map((f) => (f.folderId === folderId ? { ...f, locked: true } : f)),
+        await database.notes.toArray(),
+      );
+      const chosen = noteIds.filter((id) => plan.unlock.includes(id));
+      // Written down before any is tried, as the folder's unlock does: what
+      // is not reached is finished by the repair pass, these as allowed.
+      const job = (await readJobs()).find((j) => j.folderId === folderId);
+      const lockTs = job?.lockTs ?? folder.ts.lock;
+      const earlier = (job?.noteIds ?? []).filter((id) => !chosen.includes(id));
+      const allowed = [...new Set([...(job?.unrecorded ?? []), ...chosen])];
+      await saveJob(folderId, [...earlier, ...chosen], lockTs, allowed);
+      onProgress?.(0, chosen.length);
+      const run = await runNotes(client, engine, chosen, "unlock", onProgress, () => ({
+        folder: folderId,
+        unrecorded: true,
+      }));
+      const { left, notThisLock } = sortOut(run.pending);
+      await saveJob(folderId, [...earlier, ...left.map((p) => p.noteId)], lockTs, allowed);
+      return {
+        ...run,
+        total: chosen.length - notThisLock,
+        kept: notThisLock,
+        pending: left,
+      };
     } finally {
       release();
     }
@@ -291,9 +435,22 @@ export async function unlockFolder(
 }
 
 /** What is left of a folder's unlock, beside the other folders'; none, the folder's taken out. */
-async function saveJob(folderId: string, remaining: string[], lockTs?: Stamp) {
+async function saveJob(
+  folderId: string,
+  remaining: string[],
+  lockTs?: Stamp,
+  unrecorded?: string[],
+) {
   const others = (await readJobs()).filter((job) => job.folderId !== folderId);
-  await writeJobs(remaining.length > 0 ? [...others, { folderId, noteIds: remaining, lockTs }] : others);
+  const allowed = unrecorded?.filter((id) => remaining.includes(id)) ?? [];
+  await writeJobs(
+    remaining.length > 0
+      ? [
+          ...others,
+          { folderId, noteIds: remaining, lockTs, ...(allowed.length > 0 ? { unrecorded: allowed } : {}) },
+        ]
+      : others,
+  );
 }
 
 async function writeJobs(jobs: UnlockJob[]) {
@@ -323,6 +480,8 @@ export async function resumeUnlockJob(
   return exclusive(async () => {
     const release = vault.hold();
     try {
+      // The person's moves written in the records first, those that can be.
+      await settleLockMoves().catch(() => 0);
       const database = db();
       const folders = await database.folders.toArray();
       const coverage = lockCoverage(folders);
@@ -342,11 +501,18 @@ export async function resumeUnlockJob(
           .filter((note) => note && note.locked && !note.purged && !needsCover(note.folderId, coverage))
           .map((note) => note!.noteId);
         tried = true;
-        const run = await runNotes(client, engine, still, "unlock");
-        await saveJob(job.folderId, run.pending.map((p) => p.noteId), job.lockTs);
-        total.total += still.length;
+        const run = await runNotes(client, engine, still, "unlock", undefined, (id) => ({
+          folder: job.folderId,
+          unrecorded: job.unrecorded?.includes(id) === true,
+        }));
+        const { left, unrecorded, notThisLock } = sortOut(run.pending);
+        await saveJob(job.folderId, left.map((p) => p.noteId), job.lockTs, job.unrecorded);
+        total.total += still.length - unrecorded.length - notThisLock;
         total.done += run.done;
-        total.pending.push(...run.pending);
+        total.pending.push(...left);
+        if (unrecorded.length > 0) {
+          total.asks = [...(total.asks ?? []), { folderId: job.folderId, noteIds: unrecorded }];
+        }
         if (run.aborted) total.aborted = run.aborted;
       }
       return tried ? total : null;

@@ -20,7 +20,11 @@ import {
   lockFolder,
   resumeUnlockJob,
   unlockFolder,
+  unlockUnrecorded,
 } from "@/lib/vault/cascade";
+import { decryptTitle } from "@/lib/hooks/use-decrypted";
+import { noteName } from "@/lib/note-name";
+import { type UnrecordedNote, useUnrecordedQuestion } from "@/lib/store/unrecorded-question";
 import { intendLocks } from "@/lib/vault/lock-intents";
 
 const OFFLINE_LOCK = "オフラインのため、いまはロックできません。インターネットに接続してから、もう一度お試しください。";
@@ -73,14 +77,26 @@ export function useLockActions() {
     /** The locked folder a place is under, if any. */
     const cover = (folderId: string | null) => (folderId !== null ? (coverage.get(folderId) ?? null) : null);
 
-    /** Locks notes one by one; true only if every one of them is locked. Says how far it got. */
-    const lockAll = async (noteIds: string[], report: LockReport, onLocked?: (done: number) => void) => {
+    /**
+     * Locks notes one by one, for the lock of `folder`, where they are going;
+     * true only if every one of them is locked. Says how far it got.
+     */
+    const lockAll = async (
+      noteIds: string[],
+      folder: string,
+      report: LockReport,
+      onLocked?: (done: number) => void,
+    ) => {
       const release = vault.hold();
       try {
-        // All of them before the first: those not reached when it stops are finished by the repair pass.
-        await intendLocks(noteIds);
+        // All of them before the first: those not reached when it stops are
+        // finished by the repair pass, for this folder's lock.
+        await intendLocks(noteIds, folder);
         for (const [index, noteId] of noteIds.entries()) {
-          if ((await changeNote(client, engine(), noteId, "lock", "folder", report)) !== null) return false;
+          const reason = await changeNote(client, engine(), noteId, "lock", "folder", report, {
+            lock: folder,
+          });
+          if (reason !== null) return false;
           onLocked?.(index + 1);
         }
         return true;
@@ -111,11 +127,21 @@ export function useLockActions() {
       }
     };
 
-    const reportUnlock = (name: string, result: CascadeResult, id: string | number) => {
+    const reportUnlock = (
+      name: string,
+      result: CascadeResult,
+      id: string | number,
+      folderId: string,
+      done = result.total > 0
+        ? `フォルダ「${name}」のロックを外しました（メモ ${result.total} 件）`
+        : `フォルダ「${name}」のロックを外しました`,
+    ) => {
       const kept = result.kept
         ? { description: `個別にロックしたメモなど ${result.kept} 件は、ロックしたままです。` }
         : {};
-      if (result.failed) {
+      if (result.failed === "relocked") {
+        toast.error(`フォルダ「${name}」がまたロックされているため、ロックを外しませんでした。`, { id });
+      } else if (result.failed) {
         toast.error("ロックを外せませんでした。もう一度お試しください。", { id });
       } else if (result.aborted) {
         toast.error(result.aborted === "offline" ? OFFLINE_UNLOCK : INTERRUPTED, { id });
@@ -129,22 +155,65 @@ export function useLockActions() {
               onClick: () => {
                 void resumeUnlockJob(client, engine()).then((again) => {
                   if (again && again.pending.length === 0) toast.success(`フォルダ「${name}」のロックを外しました`);
+                  if (again?.asks?.length) void askUnrecorded(again.asks);
                 });
               },
             },
           },
         );
       } else {
-        toast.success(
-          result.total > 0
-            ? `フォルダ「${name}」のロックを外しました（メモ ${result.total} 件）`
-            : `フォルダ「${name}」のロックを外しました`,
-          { id, ...kept },
-        );
+        toast.success(done, { id, ...kept });
+      }
+    };
+
+    /**
+     * The notes a folder's unlock left locked for having no record of its
+     * lock (vault/cascade unlockUnrecorded): named for the person, and
+     * unlocked only those they choose.
+     */
+    const decideUnrecorded = async (folderId: string, name: string, noteIds: string[]) => {
+      if (!vault.isUnlocked) {
+        const answer = await requestVault({ kind: "open", from: "general" });
+        if (!answer.ok) return;
+      }
+      const named: UnrecordedNote[] = [];
+      for (const note of await db().notes.bulkGet(noteIds)) {
+        if (!note?.locked) continue;
+        const title = await decryptTitle(note).catch(() => null);
+        named.push({ noteId: note.noteId, name: noteName(title, null).text });
+      }
+      if (named.length === 0) return;
+      const chosen = await useUnrecordedQuestion.getState().ask(name, named);
+      if (chosen.length === 0) return;
+      const doing = `メモのロックを外しています…`;
+      const id = toast.loading(doing);
+      start(folderId);
+      try {
+        const result = await unlockUnrecorded(client, engine(), folderId, chosen, (done, total) => {
+          if (total > 1) toast.loading(`${doing}（${done} / ${total}）`, { id });
+        });
+        reportUnlock(name, result, id, folderId, `選んだメモ ${result.total} 件のロックを外しました`);
+      } catch {
+        toast.error("ロックを外せませんでした。インターネット接続を確認して、もう一度お試しください。", { id });
+      } finally {
+        end(folderId);
+      }
+    };
+    /** For each folder an unlock taken up again finished, the notes it left for the person. */
+    const askUnrecorded = async (asks: { folderId: string; noteIds: string[] }[]) => {
+      for (const ask of asks) {
+        // One that cannot be asked about (a title that will not open, the
+        // prompt gone) does not keep the next from being asked.
+        try {
+          await decideUnrecorded(ask.folderId, nameOf(ask.folderId), ask.noteIds);
+        } catch {
+          toast.error("ロックを外すメモを選べませんでした。ロックを外したいメモは、メモごとに外せます。");
+        }
       }
     };
 
     return {
+      askUnrecorded,
       /**
        * A new note in a folder. In a locked folder it is encrypted from the
        * start, which needs the vault, so the prompt comes first. Returns null
@@ -183,7 +252,7 @@ export function useLockActions() {
         if (!answer.ok) return false;
         const report: LockReport = { copiesLeft: 0 };
         try {
-          if (!(await lockAll([note.noteId], report))) {
+          if (!(await lockAll([note.noteId], into, report))) {
             toast.error("ロックできなかったメモがあるため、移動しませんでした。もう一度お試しください。");
             return false;
           }
@@ -244,7 +313,7 @@ export function useLockActions() {
         const leftLocked = () =>
           done > 0 ? `途中までロックしたメモ ${done} 件は、ロックしたまま元のフォルダにあります。` : "";
         try {
-          if (!(await lockAll(plain, report, progress))) {
+          if (!(await lockAll(plain, into, report, progress))) {
             toast.error(
               `ロックできなかったメモがあるため、移動しませんでした。${leftLocked()}もう一度お試しください。`,
               { id },
@@ -289,7 +358,7 @@ export function useLockActions() {
           });
           if (!answer.ok) return;
           try {
-            if (!(await lockAll(plan, report))) {
+            if (!(await lockAll(plan, into, report))) {
               toast.error("ロックできなかったメモがあるため、移動しませんでした。もう一度お試しください。");
               return;
             }
@@ -321,11 +390,15 @@ export function useLockActions() {
         const progress = (done: number, total: number) => {
           if (total > 1) toast.loading(`${doing}（${done} / ${total}）`, { id });
         };
+        let unrecorded: string[] = [];
         try {
-          const result = locking
-            ? await lockFolder(client, engine(), folder.folderId, progress)
-            : await unlockFolder(client, engine(), folder.folderId, progress);
-          (locking ? reportLock : reportUnlock)(name, result, id);
+          if (locking) {
+            reportLock(name, await lockFolder(client, engine(), folder.folderId, progress), id);
+          } else {
+            const result = await unlockFolder(client, engine(), folder.folderId, progress);
+            reportUnlock(name, result, id, folder.folderId);
+            unrecorded = result.unrecorded ?? [];
+          }
         } catch {
           // Nothing may leave the "in progress" message spinning.
           toast.error(
@@ -337,6 +410,7 @@ export function useLockActions() {
         } finally {
           end(folder.folderId);
         }
+        if (unrecorded.length > 0) await decideUnrecorded(folder.folderId, name, unrecorded);
       },
 
       toggleNoteLock: async (note: Note, title: string | null, returnFocus?: HTMLElement | null) => {

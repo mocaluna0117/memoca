@@ -10,6 +10,7 @@ import { SyncAlerts } from "@/components/shell/sync-alerts";
 import { useShellRefresh } from "@/components/shell/shell-refresh";
 import { WorkspaceDnd } from "@/components/shell/workspace-dnd";
 import { LockRepairs } from "@/components/vault/lock-repairs";
+import { UnrecordedDialog } from "@/components/vault/unrecorded-dialog";
 import { VaultDialog } from "@/components/vault/vault-dialog";
 import { VaultRecordSync } from "@/components/vault/vault-record-sync";
 import { recoveryKeyState } from "@/components/vault/recovery-settings";
@@ -134,6 +135,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
       <LockRepairs />
       <SyncAlerts />
       <VaultDialog />
+      <UnrecordedDialog />
     </>
   );
 }

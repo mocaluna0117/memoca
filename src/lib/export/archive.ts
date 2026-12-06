@@ -217,19 +217,24 @@ async function exportHeld(options: ExportOptions): Promise<ExportResult> {
       const props = block.props as { url?: string; name?: string };
       const id = props.url ? idFromRef(props.url) : null;
       if (!id) continue;
-      if (!filePaths.has(id)) {
+      // Kept once for locked notes and once for the rest: each is read as
+      // its own kind of note reads it.
+      const kept = `${note.locked ? "locked" : "plain"}:${id}`;
+      if (!filePaths.has(kept)) {
         try {
-          const blob = await loadAttachmentBlob(options.client, id);
+          const blob = await loadAttachmentBlob(options.client, id, {
+            forLocked: note.locked ? "now" : "no",
+          });
           const path = `${FILES}/${unique(takenFiles, safeName(`${id.slice(-8)}-${props.name || "file"}`, id))}`;
           // As it is: not read into memory here (see ZipEntry).
           entries.push({ path, data: blob });
-          filePaths.set(id, path);
+          filePaths.set(kept, path);
         } catch {
-          filePaths.set(id, null);
+          filePaths.set(kept, null);
           filesMissing += 1;
         }
       }
-      const path = filePaths.get(id);
+      const path = filePaths.get(kept);
       if (path) props.url = encodeURI(`${up}${path}`);
     }
 

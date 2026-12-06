@@ -22,6 +22,9 @@ export const ctx = {
   folderName: (folderId: string) => `folder:v1:${folderId}`,
   attachmentBody: (attachmentId: string) => `att:v1:${attachmentId}`,
   attachmentMeta: (attachmentId: string) => `attmeta:v1:${attachmentId}`,
+  /** One entry of a locked note's record of its lock, at this epoch (vault/sealed-record). */
+  lockRecord: (noteId: string, epoch: number, entry: string) =>
+    `lockrec:v1:${noteId}:${epoch}:${entry}`,
   /** A note's lock taken off by the person, at this epoch (vault/unlock-proof). */
   unlockProof: (noteId: string, epoch: number) => `unlock:v1:${noteId}:${epoch}`,
 } as const;

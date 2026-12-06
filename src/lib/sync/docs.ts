@@ -11,8 +11,16 @@ import { reportAlert } from "./alerts";
 import { clockOffset } from "./clock";
 import { enqueue } from "./outbox";
 import { onPeers, tellPeers } from "./peers";
+import { sealingSince } from "./sealing-hold";
 import { linkTargets } from "@/lib/note-links";
-import { ORIGIN, extractText, firstLine } from "./ydoc";
+import {
+  LOCK_RECORD,
+  forgetSealedFiles,
+  recordKeyOf,
+  rememberSealedFiles,
+  sealedFilesIn,
+} from "@/lib/vault/sealed-record";
+import { ORIGIN, attachmentRefs, extractText, firstLine } from "./ydoc";
 
 /** Local edits are batched for this long before becoming one update row. */
 const FLUSH_MS = 500;
@@ -85,6 +93,11 @@ type Handle = {
    * open (acquireDoc), or read again in place for one that has it then.
    */
   withoutKey: boolean;
+  /**
+   * The epoch at which this document was given an id to write under that
+   * the server has never seen (see {@link writeUnseen}), or null.
+   */
+  unseenAt: number | null;
   detach: () => void;
 };
 
@@ -132,6 +145,12 @@ async function hydrate(
   updates.sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER));
 
   const locked = note?.locked === true;
+  // Being locked here: what the server sent for it after the version the
+  // lock seals stays out of it (sealing-hold).
+  const since =
+    !locked && updates.some((update) => !update.iv && update.pushed === 1)
+      ? await sealingSince(noteId)
+      : undefined;
   // Locked elsewhere, and the sealed body that came of it not here yet: what
   // this device held before the lock is all it has of the note until then.
   const sealedBodyAwaited =
@@ -191,6 +210,9 @@ async function hydrate(
     );
   }
   for (const update of updates) {
+    if (since !== undefined && !update.iv && update.pushed === 1 && (update.seq ?? 0) > since) {
+      continue;
+    }
     const own = update.pushed === 0;
     await applyOne("update", update.data, update.iv, update.keyEpoch, {
       own,
@@ -200,6 +222,14 @@ async function hydrate(
         unreadable(`編集 ${update.seq ?? "未送信"}（世代 ${update.keyEpoch}）`, cause),
       ),
     );
+  }
+  // What the note's sealed record says of its files, for showing them (see
+  // vault/sealed-record): only as read with its key, from its sealed body. A
+  // plain note's says nothing.
+  if (!locked) forgetSealedFiles(noteId);
+  else if (key && !sealedBodyAwaited) {
+    const files = await sealedFilesIn(doc, { noteId, epoch: note!.keyEpoch, key });
+    rememberSealedFiles(noteId, files);
   }
   return leftOut;
 }
@@ -524,6 +554,7 @@ async function openHandle(noteId: string): Promise<Handle> {
     previewAt: 0,
     previewDue: null,
     withoutKey,
+    unseenAt: null,
     detach: () => {},
   };
 
@@ -533,7 +564,21 @@ async function openHandle(noteId: string): Promise<Handle> {
     if (!handle.timer) handle.timer = setTimeout(() => void flush(handle), FLUSH_MS);
   };
   doc.on("update", observer);
-  handle.detach = () => doc.off("update", observer);
+  // Its record changed, here or by an edit from elsewhere: taken in, while the note is locked.
+  const record = doc.getMap(LOCK_RECORD);
+  const recordChanged = () => {
+    void (async () => {
+      const [now, body] = await Promise.all([db().notes.get(noteId), db().bodies.get(noteId)]);
+      if (!now?.locked || handle.withoutKey || !vault.isUnlocked) return;
+      if ((body?.keyEpoch ?? -1) < now.keyEpoch) return;
+      rememberSealedFiles(noteId, await sealedFilesIn(doc, await recordKeyOf(now)));
+    })().catch(() => undefined);
+  };
+  record.observe(recordChanged);
+  handle.detach = () => {
+    doc.off("update", observer);
+    record.unobserve(recordChanged);
+  };
 
   // Before any editor gets the document. A body that is not here yet is
   // rewritten once it is (migrateOpenDoc).
@@ -642,6 +687,60 @@ export function openDoc(noteId: string): Y.Doc | undefined {
   return handles.get(noteId)?.doc;
 }
 
+/**
+ * Makes an edit in the note's document as storage holds it, under an id of
+ * its own, and stores it as made there; the document open here (or one
+ * opened for it) takes it in as it does what comes from elsewhere. Made on
+ * the note as every device reads it, not on the document open here.
+ * False, and nothing stored, when the note cannot be read now.
+ */
+export async function editFromStorage(
+  noteId: string,
+  edit: (doc: Y.Doc) => void,
+): Promise<boolean> {
+  await flushDoc(noteId);
+  const doc = new Y.Doc();
+  let update: Uint8Array;
+  try {
+    const note = await db().notes.get(noteId);
+    if (!note) return false;
+    if (await hydrate(noteId, note, doc)) return false;
+    const before = Y.encodeStateVector(doc);
+    edit(doc);
+    update = Y.encodeStateAsUpdate(doc, before);
+  } finally {
+    doc.destroy();
+  }
+  const live = await acquireDoc(noteId);
+  try {
+    const handle = handles.get(noteId);
+    // Open from before the vault was, not read again yet: what the edit is made on is not in it.
+    if (!handle || handle.withoutKey) return false;
+    // Stored after what was made here before it, and before what is made after.
+    handle.buffer.push(update);
+    Y.applyUpdate(live, update, ORIGIN.remote);
+    announce(noteId);
+    await flushDoc(noteId);
+  } finally {
+    await releaseDoc(noteId);
+  }
+  return true;
+}
+
+/** Whether a locked note open here shows the file. */
+export async function openLockedNoteShows(attachmentId: string): Promise<boolean> {
+  for (const handle of [...handles.values()]) {
+    if (!(await db().notes.get(handle.noteId))?.locked) continue;
+    if (attachmentRefs(handle.doc).includes(attachmentId)) return true;
+  }
+  return false;
+}
+
+/** Whether the note's open document was read without its key: its sealed parts are not in it yet. */
+export function openWithoutKey(noteId: string): boolean {
+  return handles.get(noteId)?.withoutKey === true;
+}
+
 /** Applies an update that arrived from another device. */
 export function applyRemote(noteId: string, update: Uint8Array): void {
   const handle = handles.get(noteId);
@@ -660,6 +759,9 @@ export async function reloadDoc(
   noteId: string,
   { fromPeer = false }: { fromPeer?: boolean } = {},
 ): Promise<void> {
+  // Being locked here: read again, in every window, once the lock lets go
+  // of it (sealing-hold).
+  if ((await sealingSince(noteId)) !== undefined) return;
   // This device's other windows with it open read it again too (see peers.ts).
   if (!fromPeer) tellPeers({ kind: "reload", noteId });
   const handle = handles.get(noteId);
@@ -672,6 +774,10 @@ export async function reloadDoc(
     if (handles.get(noteId) !== handle) return;
     // Replace contents in place so open editors keep their binding.
     Y.applyUpdate(handle.doc, Y.encodeStateAsUpdate(fresh), ORIGIN.remote);
+    // Locked under a new key: what is written here from now on, under an id
+    // the server has not seen (see writeUnseen).
+    if (note?.locked && note.keyEpoch !== handle.keyEpoch)
+      writeUnseen(handle.doc, noteId, note.keyEpoch);
     handle.keyEpoch = note?.keyEpoch ?? handle.keyEpoch;
     handle.withoutKey = withoutKey;
   } finally {
@@ -743,6 +849,21 @@ vault.subscribe((unlocked) => {
     if (handle.withoutKey && handle.refs > 0) void reloadDoc(handle.noteId, { fromPeer: true });
   }
 });
+
+/**
+ * Before this tab writes to a locked note's record in its open document:
+ * the document is given an id to write under that the server has never
+ * seen, once for the note's epoch. One it has seen, from edits sent while
+ * the note was plain, it could have sent deletes ahead for, to take out
+ * what is written under it later (see vault/sealed-record). A document
+ * not held open was made for one use, under an id of its own.
+ */
+export function writeUnseen(doc: Y.Doc, noteId: string, epoch: number): void {
+  const handle = handles.get(noteId);
+  if (!handle || handle.doc !== doc || handle.unseenAt === epoch) return;
+  doc.clientID = crypto.getRandomValues(new Uint32Array(1))[0]!;
+  handle.unseenAt = epoch;
+}
 
 /**
  * Builds a document from storage without keeping it open. Used by locking,

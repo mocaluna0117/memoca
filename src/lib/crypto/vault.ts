@@ -63,7 +63,8 @@ const UNLOCK_PROOF = new TextEncoder().encode("unlocked");
 
 class VaultSession {
   private key: CryptoKey | null = null;
-  private noteKeys = new Map<string, CryptoKey>();
+  /** Note keys opened here, each with the wrapped key it was opened from. */
+  private noteKeys = new Map<string, { wrapped: Uint8Array; key: CryptoKey }>();
   private listeners = new Set<(unlocked: boolean) => void>();
   private beforeClose = new Set<BeforeCloseHook>();
   private closing: Promise<void> | null = null;
@@ -245,32 +246,40 @@ class VaultSession {
 
   /* ---------------------------------------------------------------- notes */
 
-  /** A fresh data key for a note that is about to be locked. */
+  /**
+   * A fresh data key for a note that is about to be locked. Not kept for
+   * {@link noteKey}, which reads the note's key from its wrapped key once
+   * the lock is the note's.
+   */
   async createNoteKey(noteId: string, epoch: number): Promise<{ key: CryptoKey; wrapped: Sealed }> {
     const raw = randomBytes(KEY_BYTES);
     const key = await importAesKey(raw);
     const wrapped = await seal(this.require(), raw, ctx.noteKeyWrap(noteId, epoch));
     wipe(raw);
-    this.noteKeys.set(`${noteId}:${epoch}`, key);
     return {
       key,
       wrapped: { ct: toArrayBuffer(wrapped.ct), iv: toArrayBuffer(wrapped.iv) },
     };
   }
 
+  /**
+   * A note's key at an epoch, opened from its wrapped key. One opened before
+   * is given again only for the same wrapped key: another one at that epoch
+   * (a lock that did not go through, and one that did) is opened afresh.
+   */
   async noteKey(noteId: string, epoch: number, wrapped: Sealed): Promise<CryptoKey> {
     const cacheKey = `${noteId}:${epoch}`;
+    const ct = toBytes(wrapped.ct);
+    const iv = toBytes(wrapped.iv);
+    const which = new Uint8Array(iv.byteLength + ct.byteLength);
+    which.set(iv);
+    which.set(ct, iv.byteLength);
     const cached = this.noteKeys.get(cacheKey);
-    if (cached) return cached;
-    const raw = await open(
-      this.require(),
-      toBytes(wrapped.ct),
-      toBytes(wrapped.iv),
-      ctx.noteKeyWrap(noteId, epoch),
-    );
+    if (cached && sameBytes(cached.wrapped, which)) return cached.key;
+    const raw = await open(this.require(), ct, iv, ctx.noteKeyWrap(noteId, epoch));
     const key = await importAesKey(raw);
     wipe(raw);
-    this.noteKeys.set(cacheKey, key);
+    this.noteKeys.set(cacheKey, { wrapped: which, key });
     return key;
   }
 
@@ -738,4 +747,10 @@ export async function rewrapPasswordFromRaw(
     saltPw: toArrayBuffer(saltPw),
     pwWrap: { ct: toArrayBuffer(pwWrap.ct), iv: toArrayBuffer(pwWrap.iv) },
   };
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i += 1) if (a[i] !== b[i]) return false;
+  return true;
 }

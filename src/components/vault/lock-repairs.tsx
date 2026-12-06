@@ -5,6 +5,7 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { useCallback, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { useSyncEngine, useSyncStatusStore } from "@/components/providers/sync-provider";
+import { useLockActions } from "@/components/vault/use-lock-actions";
 import { vault } from "@/lib/crypto/vault";
 import { useGoTo } from "@/lib/hooks/use-go-to";
 import type { SyncStatus } from "@/lib/sync/engine";
@@ -42,6 +43,12 @@ export function LockRepairs() {
   const client = useConvex();
   const engine = useSyncEngine();
   const goTo = useGoTo();
+  const { askUnrecorded } = useLockActions();
+  // Followed, not passed along: the pass is not made again as folders change.
+  const ask = useRef(askUnrecorded);
+  useEffect(() => {
+    ask.current = askUnrecorded;
+  }, [askUnrecorded]);
   // Followed, not drawn with: each change of it is looked at as it comes.
   const statusStore = useSyncStatusStore();
   const sealedNames = useLiveQuery(async () => (await sealedNameFolders()).length, [], 0);
@@ -74,6 +81,7 @@ export function LockRepairs() {
       );
     }
     if (report.unlockResumed) toast.success("フォルダのロックを外す処理を再開しました");
+    if (report.unrecordedAsks.length > 0) void ask.current(report.unrecordedAsks);
     if (report.notesLocked > 0)
       toast.success(`ロックが途中だったメモ ${report.notesLocked} 件をロックしました`);
     if (report.unlocksUnproven.length > 0 && !unprovenWarned.current) {

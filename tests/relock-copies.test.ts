@@ -26,6 +26,7 @@ import { FRAGMENT, attachmentRefs } from "@/lib/sync/ydoc";
 import { lockNote, unlockNote } from "@/lib/vault/actions";
 import { lockFolder } from "@/lib/vault/cascade";
 import { relockCopiedFiles, repairLocks } from "@/lib/vault/reconcile";
+import { recordKeyOf, sealedFilesIn } from "@/lib/vault/sealed-record";
 import type { Attachment, Note } from "@/lib/types";
 import { fakeConvex } from "./helpers/fake-convex";
 import { FAST_ARGON, seedInbox, zero } from "./helpers/seed";
@@ -245,7 +246,10 @@ describe("giving a locked note its own copies", () => {
     });
     expect(await labelOf(copy!)).toBe("original");
     const rows = await db().updates.where("noteId").equals(secret).toArray();
+    // One edit: the copy written in the note's sealed record as its own, and pointed at.
     expect(rows).toHaveLength(before + 1);
+    const recordKey = await recordKeyOf((await db().notes.get(secret))!);
+    expect(await withDetachedDoc(secret, (doc) => sealedFilesIn(doc, recordKey))).toEqual([copy]);
     expect(rows.every((row) => row.iv !== undefined)).toBe(true);
     // The original stays with the note it belongs to, and nothing is left to copy.
     expect(await db().attachments.get("fromA")).toMatchObject({ noteId: "a", locked: false });
@@ -490,18 +494,23 @@ describe("giving a locked note its own copies", () => {
   });
 
   test("an unlock that finishes while the files are read leaves the note alone", async () => {
+    // Put whole: updated in place, the test database gives the row's wrapped
+    // key back as an object.
+    const { wrappedKey } = (await db().notes.get(secret))!;
+    const setLocked = async (locked: boolean) =>
+      db().notes.put({ ...(await db().notes.get(secret))!, locked, wrappedKey });
     const noteKey = vault.noteKey.bind(vault);
     vi.spyOn(vault, "noteKey").mockImplementation(async (...args: Parameters<typeof vault.noteKey>) => {
       // The note is opened for the edit once its copy is staged: the unlock
       // lands just then.
-      if ((await db().pendingUploads.count()) > 0) await db().notes.update(secret, { locked: false });
+      if ((await db().pendingUploads.count()) > 0) await setLocked(false);
       return noteKey(...args);
     });
 
     expect(await relockCopies(server.client, secret)).toMatchObject({ copied: 0, pending: 1 });
     expect(await db().pendingUploads.count()).toBe(0);
     vi.restoreAllMocks();
-    await db().notes.update(secret, { locked: true });
+    await setLocked(true);
     expect(await refsOf(secret)).toEqual(["fromA"]);
   });
 

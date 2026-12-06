@@ -255,7 +255,10 @@ export function NotePane({
     const release = vault.hold();
     const report: LockReport = { copiesLeft: 0 };
     try {
-      const reason = await changeNote(client, engine(), noteId, "lock", "folder", report);
+      // For the lock of the folder named above it.
+      const reason = await changeNote(client, engine(), noteId, "lock", "folder", report, {
+        lock: coverId,
+      });
       if (reason !== null) toast.error("ロックできませんでした。もう一度お試しください。");
       else if (report.copiesLeft > 0) toast.warning(`メモをロックしました。${copiesLeftNotice(report.copiesLeft, true)}`);
       else toast.success("メモをロックしました");

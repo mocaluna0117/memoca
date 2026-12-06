@@ -18,9 +18,11 @@ import { restampOp } from "./restamp";
 import { onOutboxChanged } from "./signal";
 import { editsOutOfOutbox, enqueue } from "./outbox";
 import { tellPeers } from "./peers";
+import { sealingNotes, sealingSince } from "./sealing-hold";
 import {
   applyRemote,
   flushAll,
+  flushDoc,
   migrateOpenDoc,
   reloadDoc,
   withDetachedDoc,
@@ -617,10 +619,14 @@ export class SyncEngine {
 
     const { needBodies, reload, incoming, renamed } = await applyBatch(batch, taken);
 
+    // Notes being locked here: what came for them is stored and goes in no
+    // open document (sealing-hold). Asked once it is stored.
+    const sealing = incoming.some((update) => !update.iv) ? await sealingNotes() : undefined;
     for (const update of incoming) {
       if (!update.iv) {
         // Unsealed, for a locked note: not part of it (see hydrate in docs.ts).
         if ((await db().notes.get(update.noteId))?.locked) continue;
+        if (sealing?.has(update.noteId)) continue;
         applyRemote(update.noteId, update.data);
         // This device's other windows with it open take it in too (see peers.ts).
         tellPeers({ kind: "update", noteId: update.noteId, update: update.data });
@@ -783,6 +789,75 @@ export class SyncEngine {
     return epochs;
   }
 
+  /**
+   * Whether a note's snapshot from the server holds all that is stored here
+   * of the note at its epoch, up to where it says it reaches. Taken in place
+   * of it, one that does not would put back what was written since: the
+   * server can send an older one again, said to reach further (in a locked
+   * note's record, a move written since). A locked note's is read with the
+   * vault, and not taken while it is closed.
+   */
+  private async holdsStored(
+    noteId: string,
+    epoch: number,
+    snapshot: { iv?: ArrayBuffer; coversThroughSeq: number },
+    bytes: Uint8Array,
+  ): Promise<boolean> {
+    const database = db();
+    const note = await database.notes.get(noteId);
+    const locked = note?.locked === true;
+    // A sealed one for a note not locked here: a lock not taken here yet,
+    // not this one's to judge.
+    if (snapshot.iv && !locked) return true;
+    const kept = await database.snapshots.get(noteId);
+    const keptOne = kept && kept.keyEpoch === epoch && !kept.iv === !locked ? kept : undefined;
+    const rows = (await database.updates.where("noteId").equals(noteId).toArray()).filter(
+      (row) =>
+        row.pushed === 1 &&
+        row.keyEpoch === epoch &&
+        !row.iv === !locked &&
+        row.seq !== null &&
+        row.seq !== undefined &&
+        row.seq <= snapshot.coversThroughSeq,
+    );
+    if (!keptOne && rows.length === 0) return true;
+    if (locked && (!snapshot.iv || !note?.wrappedKey || note.keyEpoch !== epoch || !vault.isUnlocked)) {
+      return false;
+    }
+    const incoming = new Y.Doc();
+    const stored = new Y.Doc();
+    try {
+      const key = locked ? await vault.noteKey(noteId, epoch, note!.wrappedKey!) : null;
+      const read = (data: Uint8Array, iv: Uint8Array | undefined, kind: "snapshot" | "update") =>
+        key
+          ? open(
+              key,
+              data,
+              iv!,
+              kind === "snapshot" ? ctx.yjsSnapshot(noteId, epoch) : ctx.yjsUpdate(noteId, epoch),
+            )
+          : Promise.resolve(data);
+      Y.applyUpdate(
+        incoming,
+        await read(bytes, snapshot.iv ? new Uint8Array(snapshot.iv) : undefined, "snapshot"),
+      );
+      if (keptOne) Y.applyUpdate(stored, await read(keptOne.data, keptOne.iv, "snapshot"));
+      for (const row of rows) Y.applyUpdate(stored, await read(row.data, row.iv, "update"));
+      // What taking in all that is stored here adds to the note as the
+      // server's holds it: nothing, if it holds it. Only what is in the note
+      // counts: an edit or a deletion stored here that waits on what never
+      // came is in neither, and adds nothing.
+      const held = Y.snapshot(incoming);
+      Y.applyUpdate(incoming, Y.encodeStateAsUpdate(stored));
+      return Y.equalSnapshots(held, Y.snapshot(incoming));
+    } catch {
+      return false;
+    } finally {
+      incoming.destroy();
+      stored.destroy();
+    }
+  }
+
   private async ingestBody(body: RemoteBody): Promise<void> {
     const database = db();
     // A locked note's body under an older key than the note has: what it
@@ -806,6 +881,14 @@ export class SyncEngine {
             // later would leave this copy of its text behind.
             new Uint8Array(await (await fetch(snapshot.url, { cache: "no-store" })).arrayBuffer())
           : null;
+    // A note being locked here: its body is taken once the lock lets go of
+    // it (sealing-hold).
+    if (!note?.locked && (await sealingSince(body.noteId)) !== undefined) return;
+    // Nor a snapshot that leaves out what is stored here up to where it
+    // says it reaches (holdsStored).
+    if (snapshot && bytes && !(await this.holdsStored(body.noteId, body.keyEpoch, snapshot, bytes))) {
+      return;
+    }
 
     // Written all at once, and not at all once the engine has stopped: by
     // then the local data may have been wiped for another account.
@@ -975,18 +1058,33 @@ export class SyncEngine {
       let sentAny = false;
       for (;;) {
         const now = Date.now();
+        // A note being locked here: its edits wait until the lock lets go of
+        // it (sealing-hold), and are then sent as the note is by then.
+        const sealing = await sealingNotes();
         const entries = await database.outbox
           .orderBy("createdAt")
           .filter(
             (entry) =>
               entry.stuck === undefined &&
               !(entry.retryAt && entry.retryAt > now) &&
-              !failedNow.has(entry.opId),
+              !failedNow.has(entry.opId) &&
+              !(entry.kind === "update" && sealing.has(entry.entityId)),
           )
           .limit(PUSH_OP_LIMIT)
           .toArray();
         this.set({ pending: await this.pendingCount() });
         if (entries.length === 0) break;
+        // An edit queued unsealed for a note locked here since (by this
+        // device or another): not sent as it is. Let go of as one refused
+        // for its key epoch is (handleRejection): kept stored, it is sealed
+        // under the note's key and sent again (rebaseRefused); one the lock
+        // sealed in already went with its row.
+        const unsealed = await this.unsealedForLocked(entries);
+        if (unsealed.length > 0) {
+          await database.outbox.bulkDelete(unsealed);
+          this.again = true;
+          continue;
+        }
 
         const ops: Record<string, unknown>[] = [];
         let bytes = 0;
@@ -1434,6 +1532,18 @@ export class SyncEngine {
    * send them under, and a locked note's are sealed only with the vault open,
    * as files are (flushUploads). Whether any wait for the vault.
    */
+  private async unsealedForLocked(
+    entries: { opId: string; kind: string; entityId: string; payload: unknown }[],
+  ): Promise<string[]> {
+    const plain = entries.filter(
+      (entry) => entry.kind === "update" && !(entry.payload as { iv?: unknown }).iv,
+    );
+    if (plain.length === 0) return [];
+    const notes = await db().notes.bulkGet([...new Set(plain.map((entry) => entry.entityId))]);
+    const locked = new Set(notes.flatMap((note) => (note?.locked ? [note.noteId] : [])));
+    return plain.filter((entry) => locked.has(entry.entityId)).map((entry) => entry.opId);
+  }
+
   private async rebaseRefused(): Promise<boolean> {
     const byNote = new Map<string, LocalUpdate[]>();
     for (const update of await editsOutOfOutbox()) {
@@ -1469,7 +1579,10 @@ export class SyncEngine {
     // Refused: under an epoch the note has since left. One under the epoch
     // this device still has waits for the pull to bring the new one (or was
     // taken in by the server a moment ago, and is on its way back).
-    const refused = kept.filter((update) => update.keyEpoch !== note.keyEpoch);
+    // So too one not sealed of a note locked now, under whatever epoch.
+    const refused = kept.filter(
+      (update) => update.keyEpoch !== note.keyEpoch || (note.locked && !update.iv),
+    );
     // One sealed under the key the note has left cannot be read with the one
     // it has now (hydrate fails on it), and goes.
     const sealed = refused.filter((update) => update.iv).map((update) => update.localId!);
@@ -1594,6 +1707,12 @@ export class SyncEngine {
     if (!note || !body) return false;
     if (body.throughSeq !== note.lastUpdateSeq) return false;
     if (body.keyEpoch !== note.keyEpoch) return false;
+    // Being locked here: what came for it meanwhile is stored and in no open
+    // document (sealing-hold).
+    if (!note.locked && (await sealingSince(noteId)) !== undefined) return false;
+    // A locked note is sealed as storage holds it, all of it stored first:
+    // the note as every device reads it, not as the document open here has it.
+    if (note.locked) await flushDoc(noteId);
     const unpushed = await database.updates
       .where("noteId")
       .equals(noteId)
@@ -1602,7 +1721,10 @@ export class SyncEngine {
     if (unpushed > 0) return false;
     if (note.locked && (!note.wrappedKey || !vault.isUnlocked)) return false;
 
-    const merged = await withDetachedDoc(noteId, (doc) => Y.encodeStateAsUpdate(doc));
+    const encode = (doc: Y.Doc) => Y.encodeStateAsUpdate(doc);
+    const merged = note.locked
+      ? await withDocFromStorage(noteId, encode)
+      : await withDetachedDoc(noteId, encode);
     let payload = merged;
     let iv: Uint8Array | undefined;
     if (note.locked && note.wrappedKey) {

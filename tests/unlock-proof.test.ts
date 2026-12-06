@@ -32,6 +32,16 @@ async function lockedHere(): Promise<Note> {
   const folderId = await createFolder({ parentId: null, name: "金庫" });
   await db().folders.update(folderId, { locked: true });
   const noteId = await createNote({ folderId, title: "口座" });
+  // What was written of it here (its sealed record), sent.
+  let seq = 0;
+  for (const row of await db().updates.where("noteId").equals(noteId).toArray()) {
+    seq += 1;
+    await db().updates.put({ ...row, pushed: 1, seq });
+  }
+  // Put whole: updated in place, the test database gives the sealed title and key back as objects.
+  await db().notes.put({ ...(await db().notes.get(noteId))!, lastUpdateSeq: seq });
+  await db().bodies.update(noteId, { throughSeq: seq });
+  await db().outbox.clear();
   const note = (await db().notes.get(noteId))!;
   expect(note).toMatchObject({ locked: true, keyEpoch: 1 });
   return note;

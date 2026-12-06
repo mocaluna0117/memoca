@@ -8,7 +8,8 @@ import { byPinPlace, placeAt } from "@/lib/note-order";
 import type { Folder, Note, Stamp } from "@/lib/types";
 import { stamp } from "./clock";
 import { enqueue } from "./outbox";
-import { lockCoverage, needsLock } from "@/lib/vault/model";
+import { subtreeIds } from "@/lib/tree";
+import { coveringFolderOf, lockCoverage, needsLock } from "@/lib/vault/model";
 import { intendLocks } from "@/lib/vault/lock-intents";
 import { duplicateRenames, freeTitle, isNamed, titleKey } from "@/lib/note-titles";
 
@@ -219,6 +220,7 @@ export async function moveFolder(
   if (!folder || folder.system !== null) return;
   const { ts } = await now();
   const key = sortKey ?? (await siblingKeyAfterLast("folders", parentId));
+  const before = await database.folders.toArray();
 
   await database.folders.update(folderId, {
     parentId,
@@ -230,6 +232,27 @@ export async function moveFolder(
     entityId: folderId,
     payload: { kind: "folder", folderId, place: { parentId, sortKey: key, ts } },
   });
+  // The locked notes in it now under another folder's lock, or none: so
+  // their sealed records say, once they can be read.
+  if (parentId !== folder.parentId) {
+    const inside = new Set(subtreeIds(before, folderId));
+    const was = lockCoverage(before);
+    const now = lockCoverage(before.map((f) => (f.folderId === folderId ? { ...f, parentId } : f)));
+    const notes = await database.notes
+      .filter((note) => note.locked && !note.purged && note.folderId !== null && inside.has(note.folderId))
+      .toArray();
+    const moves = notes.flatMap((note) => {
+      const from = coveringFolderOf(note, was);
+      const to = coveringFolderOf(note, now);
+      return from !== null && from !== to
+        ? [{ noteId: note.noteId, from, to, epoch: note.keyEpoch }]
+        : [];
+    });
+    if (moves.length > 0) {
+      const { queueLockMoves } = await import("@/lib/vault/record-writes");
+      await queueLockMoves(moves);
+    }
+  }
 }
 
 export async function setFolderTrashed(
@@ -344,7 +367,12 @@ export async function createNote(opts: {
 
   const coverage = lockCoverage(await db().folders.toArray());
   if (folderId !== null && coverage.has(folderId)) {
-    return createLockedNote({ noteId, folderId, sortKey, kind, title: opts.title ?? "", ts, device });
+    await createLockedNote({ noteId, folderId, sortKey, kind, title: opts.title ?? "", ts, device });
+    // Its sealed record: the folder's lock keeps it locked (vault/sealed-record).
+    // Made all the same if it cannot be written: the folder's unlock then asks.
+    const { recordLockedBy } = await import("@/lib/vault/record-writes");
+    await recordLockedBy(noteId, coverage.get(folderId)!).catch(() => undefined);
+    return noteId;
   }
   // A name of its own in its folder (lib/note-titles).
   const title = opts.title?.trim() ? freeTitle(opts.title, await namesIn(folderId)) : (opts.title ?? "");
@@ -599,14 +627,26 @@ export async function moveNote(
     entityId: noteId,
     payload: { kind: "note", noteId, place: { folderId: target, sortKey: key, ts } },
   });
+  // Locked, from under one folder's lock: so its sealed record says.
+  if (note.locked && note.folderId !== target) {
+    const coverage = lockCoverage(await database.folders.toArray());
+    const from = coveringFolderOf(note, coverage);
+    const to = target !== null ? (coverage.get(target) ?? null) : null;
+    if (from !== null && from !== to) {
+      const { queueLockMoves } = await import("@/lib/vault/record-writes");
+      await queueLockMoves([{ noteId, from, to, epoch: note.keyEpoch, person: true }]);
+    }
+  }
   // Into another folder, with a name one there has: numbered.
   if (note.folderId !== target) await settleNoteTitle(noteId);
   // A plaintext note moved under a lock from here: locked by the repair pass
   // if it is not locked now (the moves that lock first have locked it).
   if (note.folderId !== target && !note.locked) {
     const moved = await database.notes.get(noteId);
-    if (moved && needsLock(moved, lockCoverage(await database.folders.toArray()))) {
-      await intendLocks([noteId]);
+    const coverage = lockCoverage(await database.folders.toArray());
+    if (moved && needsLock(moved, coverage)) {
+      // For the lock of the folder the person moved it under.
+      await intendLocks([noteId], coveringFolderOf(moved, coverage));
     }
   }
 }

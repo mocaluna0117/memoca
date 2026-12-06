@@ -44,11 +44,23 @@ function paragraphs(doc: Y.Doc, text: string) {
   });
 }
 
+/**
+ * A locked note's wrapped key put back whole: updated in place, the test
+ * database gives a row's ArrayBuffers back as objects.
+ */
+async function keepKey(
+  noteId: string,
+  wrappedKey: { ct: ArrayBuffer; iv: ArrayBuffer } | undefined,
+) {
+  await db().notes.put({ ...(await db().notes.get(noteId))!, wrappedKey });
+}
+
 test("an unsealed part a pull brings is not part of a locked note, whatever epoch it says", async () => {
   (await prepareVault("correct horse battery staple", FAST_ARGON)).adopt();
   const folderId = await createFolder({ parentId: null, name: "金庫" });
   await db().folders.update(folderId, { locked: true });
   const noteId = await createNote({ folderId });
+  const { wrappedKey } = (await db().notes.get(noteId))!;
   const doc = await acquireDoc(noteId);
   paragraphs(doc, "振込先: 1234567");
   await flushDoc(noteId);
@@ -80,6 +92,7 @@ test("an unsealed part a pull brings is not part of a locked note, whatever epoc
     attachments: [],
   } as never);
 
+  await keepKey(noteId, wrappedKey);
   const shown = await withDetachedDoc(noteId, (d) => extractText(d));
   expect(shown).toContain("振込先: 1234567");
   expect(shown).not.toContain("差し込み");
@@ -148,7 +161,9 @@ async function noteWithLine(locked: boolean): Promise<string> {
   await releaseDoc(noteId);
   const [own] = await db().updates.where("noteId").equals(noteId).toArray();
   await db().updates.put({ ...own!, seq: 1, pushed: 1 });
-  await db().notes.update(noteId, { lastUpdateSeq: 1, seq: 1 });
+  // Put whole: updated in place, the test database gives a locked note's
+  // wrapped key back as an object.
+  await db().notes.put({ ...(await db().notes.get(noteId))!, lastUpdateSeq: 1, seq: 1 });
   await db().bodies.update(noteId, { throughSeq: 1 });
   await db().outbox.clear();
   return noteId;
@@ -176,6 +191,9 @@ test("locked elsewhere: what this device held is read until the sealed body come
     updates: [unsealedUpdate(noteId, 3, note.keyEpoch, "差し込み")],
   });
   expect((await db().notes.get(noteId))!.locked).toBe(true);
+  // The wrapped key as the pull stored it, put back whole: fake-indexeddb
+  // under jsdom turns an ArrayBuffer written by a Dexie update into an object.
+  await db().notes.put({ ...(await db().notes.get(noteId))!, wrappedKey: wrapped });
   expect(await text(noteId)).toBe("振込先: 1234567");
 });
 
@@ -209,18 +227,20 @@ test("a body under an older key than a locked note's is not taken: its sealed pa
       ],
     }),
   });
+  const sealedParts = () =>
+    db()
+      .updates.where("noteId")
+      .equals(noteId)
+      .filter((u) => !!u.iv)
+      .count();
+  const sealedBefore = await sealedParts();
   const engine = new SyncEngine(server.client);
   (engine as unknown as { stopped: boolean }).stopped = false;
   await engine.fetchBodies([noteId]);
   expect(server.callsTo("notes:getBodies")).toHaveLength(1);
   expect(await db().snapshots.get(noteId)).toBeUndefined();
-  expect(
-    await db()
-      .updates.where("noteId")
-      .equals(noteId)
-      .filter((u) => !!u.iv)
-      .count(),
-  ).toBe(1);
+  expect(sealedBefore).toBeGreaterThan(0);
+  expect(await sealedParts()).toBe(sealedBefore);
   expect((await db().bodies.get(noteId))!.keyEpoch).toBe(note.keyEpoch);
   expect(await text(noteId)).toBe("振込先: 1234567");
 });
@@ -236,6 +256,7 @@ test("this device's own update, echoed as of another epoch, leaves the key its b
     ],
   });
   expect((await db().bodies.get(noteId))!.keyEpoch).toBe(note.keyEpoch);
+  await keepKey(noteId, note.wrappedKey);
   expect(await text(noteId)).toBe("振込先: 1234567");
 });
 

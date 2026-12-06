@@ -21,10 +21,26 @@ import {
   withRelockLock,
   withSwaps,
 } from "@/lib/media/relock-copies";
-import { reloadDoc, withDetachedDoc } from "@/lib/sync/docs";
+import {
+  flushDoc,
+  openDoc,
+  reloadDoc,
+  withDetachedDoc,
+  withDocFromStorage,
+} from "@/lib/sync/docs";
+import { holdWhileSealing } from "@/lib/sync/sealing-hold";
 import { attachmentRefs, extractText, firstLine } from "@/lib/sync/ydoc";
 import { noteName } from "@/lib/note-name";
 import { consentToPlainCopiesOf } from "@/lib/vault/plain-consent";
+import { moveApplies, queuedLockMove } from "@/lib/vault/record-writes";
+import {
+  BY_HAND,
+  readLockedBy,
+  recordKeyOf,
+  sealFiles,
+  sealLockedBy,
+  writeLockRecord,
+} from "@/lib/vault/sealed-record";
 
 export type LockOutcome =
   /**
@@ -46,22 +62,29 @@ export type LockOutcome =
 export async function lockNote(
   client: ConvexReactClient,
   noteId: string,
-  opts: { origin?: "note" | "folder" } = {},
+  opts: { origin?: "note" | "folder"; folder?: string | null } = {},
 ): Promise<LockOutcome> {
   // The only pass over the note meanwhile: the editor and the repair pass
   // find it locked and pointing at its copies once this is done.
   return withRelockLock(
     noteId,
     true,
-    () => lockOnce(client, noteId, opts.origin ?? "note"),
+    () => lockOnce(client, noteId, opts.origin ?? "note", opts.folder ?? null),
     () => ({ status: "skipped", reason: "busy" }),
   );
 }
 
+/**
+ * `folder`: for a folder's lock, the folder whose lock the person locked the
+ * note for (vault/lock-intents), written in its sealed record. Not taken from
+ * where the note is: that is only what the server says. None: the note's own
+ * lock, which no folder's unlock takes off.
+ */
 async function lockOnce(
   client: ConvexReactClient,
   noteId: string,
   origin: "note" | "folder",
+  folder: string | null,
 ): Promise<LockOutcome> {
   const database = db();
   const note = await database.notes.get(noteId);
@@ -79,6 +102,9 @@ async function lockOnce(
     .filter((u) => u.pushed === 0)
     .count();
   if (unpushed > 0) return { status: "skipped", reason: "unsent" };
+  // A plain file still on its way up would not be among those the lock
+  // seals, nor in its record: it goes first.
+  if ((await uploadsUnderWay(noteId, true)) > 0) return { status: "skipped", reason: "uploadPending" };
 
   // Sealing the note's own files would leave a file copied in from another
   // note readable on the server, so the note gets an encrypted copy of each,
@@ -95,88 +121,132 @@ async function lockOnce(
     const { key, wrapped } = await vault.createNoteKey(noteId, epoch);
     const ts = stamp(await deviceId());
 
-    // The edits the sealed version holds, to clear once the server has it:
-    // those stored by now. The note can be written in while this goes on
-    // (its files are sealed and sent first), and what is stored after this
-    // point is not in that version: see the clearing below.
-    const stored = await database.updates.where("noteId").equals(noteId).primaryKeys();
-    const { state: merged, used } = await withDetachedDoc(noteId, (doc) =>
-      withSwaps(doc, copies.swaps),
-    );
-    const snapshot = await seal(key, merged, ctx.yjsSnapshot(noteId, epoch));
-    // A note with no title (a quick note, say) is named by its first line,
-    // which cannot be read once it is locked: that line becomes its title,
-    // sealed with it, so it is still told apart in the list.
-    const name = noteName(note.title, note.preview || body.text);
-    const title = !name.standIn ? (note.title ?? "") : name.untitled ? "" : name.text;
-    const titleSealed = await seal(
-      key,
-      new TextEncoder().encode(title),
-      ctx.noteTitle(noteId, epoch),
-    );
+    // From here until the lock is written here, what the server sends for
+    // the note stays out of every open document, and the note's edits typed
+    // meanwhile wait (sync/sealing-hold): the version sealed is what storage
+    // holds of it once held, and no document here takes in anything else of
+    // the server's before the lock is through.
+    type Held = { outcome: LockOutcome } | { swaps: Awaited<ReturnType<typeof sealAttachments>> };
+    const locked = await holdWhileSealing(noteId, note.lastUpdateSeq, async (): Promise<Held> => {
+      const now = await database.notes.get(noteId);
+      if (!now || now.locked || now.lastUpdateSeq !== note.lastUpdateSeq) {
+        return { outcome: { status: "skipped", reason: "behind" } };
+      }
+      // What is typed here is stored first: the version sealed is read from
+      // storage, not from the document open here.
+      await flushDoc(noteId);
+      // The edits the sealed version holds, to clear once the server has it:
+      // those stored by now. The note can be written in while this goes on
+      // (its files are sealed and sent first), and what is stored after this
+      // point is not in that version: see the clearing below.
+      const stored = await database.updates.where("noteId").equals(noteId).primaryKeys();
+      // Its own files, sealed below as part of the lock.
+      const attachments = await database.attachments.where("noteId").equals(noteId).toArray();
+      const toSeal = attachments.filter((a) => a.status === "committed" && !a.locked);
+      const own = new Set(toSeal.map((a) => a.attachmentId));
+      const staged = new Set(copies.staged);
+      // What the version sealed says of the lock, written afresh (vault/sealed-record):
+      // what keeps it locked, and which of the files it shows are its own,
+      // sealed now: its own and the copies made for it.
+      const by = origin === "note" ? BY_HAND : (folder ?? BY_HAND);
+      // Sealed with the new key now: the edit below that writes them cannot wait.
+      const recordKey = { noteId, epoch, key };
+      const sealedBy = await sealLockedBy(recordKey, by);
+      const sealedFiles = await sealFiles(recordKey, [...own, ...staged]);
+      let shown = true;
+      const { state: merged, used } = await withDocFromStorage(noteId, (doc) => {
+        shown = holdsOpen(doc, openDoc(noteId));
+        return withSwaps(doc, copies.swaps, (sealed, used) =>
+          writeLockRecord(sealed, {
+            by: sealedBy,
+            files: attachmentRefs(sealed)
+              .filter((id) => own.has(id) || (used.has(id) && staged.has(id)))
+              .map((id) => [id, sealedFiles.get(id)!] as [string, Uint8Array]),
+          }),
+        );
+      });
+      // Shown here and not stored: the version sealed would leave it out,
+      // and what is typed next to it after.
+      if (!shown) return { outcome: { status: "skipped", reason: "behind" } };
+      const snapshot = await seal(key, merged, ctx.yjsSnapshot(noteId, epoch));
+      // A note with no title (a quick note, say) is named by its first line,
+      // which cannot be read once it is locked: that line becomes its title,
+      // sealed with it, so it is still told apart in the list.
+      const name = noteName(note.title, note.preview || body.text);
+      const title = !name.standIn ? (note.title ?? "") : name.untitled ? "" : name.text;
+      const titleSealed = await seal(
+        key,
+        new TextEncoder().encode(title),
+        ctx.noteTitle(noteId, epoch),
+      );
 
-    // Attachments are re-encrypted and re-uploaded; the server deletes the
-    // plaintext files as part of the same transaction.
-    const attachments = await database.attachments.where("noteId").equals(noteId).toArray();
-    const swaps = await sealAttachments(
-      client,
-      attachments.filter((a) => a.status === "committed" && !a.locked),
+      // Attachments are re-encrypted and re-uploaded; the server deletes the
+      // plaintext files as part of the same transaction.
+      const swaps = await sealAttachments(client, toSeal);
+
+      const result = await client.mutation(api.vault.lockNote, {
+        noteId,
+        keyEpoch: epoch,
+        coversThroughSeq: note.lastUpdateSeq,
+        wrappedKey: wrapped,
+        titleSealed: { ct: toArrayBuffer(titleSealed.ct), iv: toArrayBuffer(titleSealed.iv) },
+        snapshot: (await snapshotArg(client, snapshot.ct, snapshot.iv)) as never,
+        attachments: swaps as never,
+        ts,
+        origin,
+      });
+      if (result.status !== "ok") {
+        return { outcome: { status: "failed", reason: result.reason ?? "" } };
+      }
+      kept = used;
+      // Sealed pointing at them: the copies may go up now.
+      await releaseHeldCopies(copies.staged.filter((id) => used.has(id)));
+
+      await database.snapshots.put({
+        noteId,
+        data: snapshot.ct,
+        iv: snapshot.iv,
+        keyEpoch: epoch,
+        throughSeq: note.lastUpdateSeq,
+      });
+      // Only the edits the sealed version holds. Every row of the note was
+      // cleared, those stored while the lock was under way with them: the
+      // only stored copy of what was typed meanwhile, whose op the server
+      // then refused (for the key the note has left) with nothing left to
+      // send again. Kept, they are read with the note (they are not sealed)
+      // and sent again under its new key (the engine's rebaseNote).
+      await database.updates.bulkDelete(stored);
+      // The local row changes the same way the server's did, at once: the list
+      // must not keep showing the plaintext title until the next pull.
+      await database.notes.update(noteId, {
+        locked: true,
+        keyEpoch: epoch,
+        wrappedKey: wrapped,
+        lockOrigin: origin,
+        title: null,
+        titleSealed: { ct: toArrayBuffer(titleSealed.ct), iv: toArrayBuffer(titleSealed.iv) },
+        preview: null,
+        ts: { ...note.ts, lock: ts, title: ts },
+      });
+      await database.bodies.put({
+        noteId,
+        throughSeq: note.lastUpdateSeq,
+        keyEpoch: epoch,
+        text: null,
+        updatedAt: Date.now(),
+      });
+      // Its files were cached here in plaintext while it was an ordinary note,
+      // on disk and by the service worker.
+      await purgeLockedBlobs([noteId]);
+      if (swaps.length > 0) await purgeMediaCache();
+      return { swaps };
+    }).finally(() =>
+      // Read again, here and in every window, now that it is let go of: as
+      // locked, or, the lock not through, with whatever came meanwhile.
+      reloadDoc(noteId).catch(() => undefined),
     );
-
-    const result = await client.mutation(api.vault.lockNote, {
-      noteId,
-      keyEpoch: epoch,
-      coversThroughSeq: note.lastUpdateSeq,
-      wrappedKey: wrapped,
-      titleSealed: { ct: toArrayBuffer(titleSealed.ct), iv: toArrayBuffer(titleSealed.iv) },
-      snapshot: (await snapshotArg(client, snapshot.ct, snapshot.iv)) as never,
-      attachments: swaps as never,
-      ts,
-      origin,
-    });
-    if (result.status !== "ok") return { status: "failed", reason: result.reason ?? "" };
-    kept = used;
-    // Sealed pointing at them: the copies may go up now.
-    await releaseHeldCopies(copies.staged.filter((id) => used.has(id)));
-
-    await database.snapshots.put({
-      noteId,
-      data: snapshot.ct,
-      iv: snapshot.iv,
-      keyEpoch: epoch,
-      throughSeq: note.lastUpdateSeq,
-    });
-    // Only the edits the sealed version holds. Every row of the note was
-    // cleared, those stored while the lock was under way with them: the
-    // only stored copy of what was typed meanwhile, whose op the server
-    // then refused (for the key the note has left) with nothing left to
-    // send again. Kept, they are read with the note (they are not sealed)
-    // and sent again under its new key (the engine's rebaseNote).
-    await database.updates.bulkDelete(stored);
-    // The local row changes the same way the server's did, at once: the list
-    // must not keep showing the plaintext title until the next pull.
-    await database.notes.update(noteId, {
-      locked: true,
-      keyEpoch: epoch,
-      wrappedKey: wrapped,
-      lockOrigin: origin,
-      title: null,
-      titleSealed: { ct: toArrayBuffer(titleSealed.ct), iv: toArrayBuffer(titleSealed.iv) },
-      preview: null,
-      ts: { ...note.ts, lock: ts, title: ts },
-    });
-    await database.bodies.put({
-      noteId,
-      throughSeq: note.lastUpdateSeq,
-      keyEpoch: epoch,
-      text: null,
-      updatedAt: Date.now(),
-    });
-    // Its files were cached here in plaintext while it was an ordinary note,
-    // on disk and by the service worker.
-    await purgeLockedBlobs([noteId]);
-    if (swaps.length > 0) await purgeMediaCache();
-    await reloadDoc(noteId);
+    if ("outcome" in locked) return locked.outcome;
+    const { swaps } = locked;
     // A note that is not locked and shows one of the files sealed now may
     // be given a plaintext copy of it, without asking. Once the note is
     // locked here too: the server is asked, which may take a while.
@@ -195,6 +265,19 @@ async function lockOnce(
       if (!kept.has(id)) await discardStaged(id).catch(() => {});
     }
   }
+}
+
+/**
+ * Whether storage holds all that a document open here shows, but for what
+ * is typed in it now (stored as it is typed, and kept past a lock).
+ */
+function holdsOpen(stored: Y.Doc, open: Y.Doc | undefined): boolean {
+  if (!open) return true;
+  const has = Y.decodeStateVector(Y.encodeStateVector(stored));
+  for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(open))) {
+    if (client !== open.clientID && (has.get(client) ?? 0) < clock) return false;
+  }
+  return true;
 }
 
 /**
@@ -235,18 +318,33 @@ async function allowCopiesElsewhere(
 }
 
 /** The exact inverse of {@link lockNote}. */
-export async function unlockNote(client: ConvexReactClient, noteId: string): Promise<LockOutcome> {
+/**
+ * For a folder's unlock: the folder, and whether a note whose sealed record
+ * names nothing (locked before records were kept) may come unlocked, the
+ * person having seen it named and said so.
+ */
+export type FolderUnlock = { folder: string; unrecorded?: boolean };
+
+export async function unlockNote(
+  client: ConvexReactClient,
+  noteId: string,
+  forFolder?: FolderUnlock,
+): Promise<LockOutcome> {
   // Not while the editor or the repair pass is pointing the note at copies
   // only the vault can show.
   return withRelockLock(
     noteId,
     true,
-    () => unlockOnce(client, noteId),
+    () => unlockOnce(client, noteId, forFolder),
     () => ({ status: "skipped", reason: "busy" }),
   );
 }
 
-async function unlockOnce(client: ConvexReactClient, noteId: string): Promise<LockOutcome> {
+async function unlockOnce(
+  client: ConvexReactClient,
+  noteId: string,
+  forFolder?: FolderUnlock,
+): Promise<LockOutcome> {
   const database = db();
   const note = await database.notes.get(noteId);
   if (!note) return { status: "skipped", reason: "unknownNote" };
@@ -259,6 +357,36 @@ async function unlockOnce(client: ConvexReactClient, noteId: string): Promise<Lo
   if (!body || body.throughSeq !== note.lastUpdateSeq) {
     return { status: "skipped", reason: "behind" };
   }
+  // A folder's unlock goes by the note's record, in its sealed body: until
+  // that body is here, what is here is only what it was before its lock.
+  if (forFolder && body.keyEpoch !== note.keyEpoch) {
+    return { status: "skipped", reason: "behind" };
+  }
+  // A folder's unlock takes off only what its lock keeps locked, by the
+  // note's own sealed word: where the note is and why it is locked are the
+  // server's to say. One that says nothing is the person's to decide.
+  // Before waiting on anything still to send: one it leaves locked waits for nothing.
+  // Read from storage alone, what is typed here stored first: the note as
+  // every device reads it.
+  if (forFolder) {
+    // Moved by the person here since, not written in the record yet: as
+    // they left it, wherever the server says it is now.
+    const moved = await queuedLockMove(noteId, note.keyEpoch);
+    if (moved && moved.to !== forFolder.folder) return { status: "skipped", reason: "notThisLock" };
+    await flushDoc(noteId);
+    const recordKey = await recordKeyOf(note);
+    let said = await withDocFromStorage(noteId, (doc) => readLockedBy(doc, recordKey));
+    if (moved && said.state === "said" && moveApplies(moved, said.by)) {
+      said = { state: "said", by: moved.to };
+    }
+    if (said.state === "absent" && !forFolder.unrecorded) {
+      return { status: "skipped", reason: "unrecorded" };
+    }
+    if (said.state === "unreadable" || (said.state === "said" && said.by !== forFolder.folder)) {
+      return { status: "skipped", reason: "notThisLock" };
+    }
+  }
+
   // Edits still on their way would be written under the old key epoch and
   // refused once the lock is off, so they go first.
   const unpushed = await database.updates

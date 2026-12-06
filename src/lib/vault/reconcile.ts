@@ -13,6 +13,7 @@ import type { SyncEngine } from "@/lib/sync/engine";
 import { retireLockedTabs } from "@/lib/quick/locked-tabs";
 import { renameFolder } from "@/lib/sync/mutations";
 import { attachmentRefs } from "@/lib/sync/ydoc";
+import { fetchLockedNotesBehind, indexSealedFiles, settleLockMoves } from "./record-writes";
 import { NOTHING_UNCOVERED, lockUncovered, resumeUnlockJob } from "./cascade";
 import { settleHeldUnlocks } from "./unlock-proof";
 import { lockCoverage, needsLock } from "./model";
@@ -339,6 +340,8 @@ export type RepairReport = {
   /** Plaintext notes inside a locked folder this device did not set out to lock, left for the person: their names. */
   notesLeftUnlocked: string[];
   unlockResumed: boolean;
+  /** Notes an unlock taken up again left locked for having no record of its lock: to ask the person about, by folder. */
+  unrecordedAsks: { folderId: string; noteIds: string[] }[];
   /** Unlocks held here, proven now with the vault open, and taken. */
   unlocksTaken: number;
   /** Held unlocks no proof of the person's came with: the notes (vault/unlock-proof). */
@@ -374,6 +377,7 @@ export function repairLocks(
       notesLocked: 0,
       notesLeftUnlocked: [],
       unlockResumed: false,
+      unrecordedAsks: [],
       unlocksTaken: 0,
       unlocksUnproven: [],
       copiesLocked: 0,
@@ -396,11 +400,21 @@ export function repairLocks(
       report.unlocksUnproven = unlocks?.unproven ?? [];
     }
     report.namesRestored = await unsealFolderNames();
+    // Locked notes the person moved while the vault was closed: their records say so before any unlock goes by them.
+    await settleLockMoves().catch(() => 0);
     const resumed = await resumeUnlockJob(client, engine).catch(() => null);
     report.unlockResumed = Boolean(resumed && resumed.total > 0 && resumed.pending.length === 0);
+    report.unrecordedAsks = resumed?.asks ?? [];
     const uncovered = await lockUncovered(client, engine).catch(() => NOTHING_UNCOVERED);
     report.notesLocked = uncovered.finished;
     report.notesLeftUnlocked = uncovered.left;
+    // Before the copies: every locked note's record read, and filled in, so
+    // that none of its files is copied as another's, nor from a plain row.
+    // Those not all here are fetched first: until then none is read.
+    if (engine) {
+      await fetchLockedNotesBehind((noteIds) => engine.fetchBodies(noteIds)).catch(() => []);
+    }
+    await indexSealedFiles().catch(() => false);
     const copies = await relockCopiedFiles(client).catch(() => ({ copied: 0, tooLarge: 0 }));
     report.copiesLocked = copies.copied;
     report.copiesTooLarge = copies.tooLarge;

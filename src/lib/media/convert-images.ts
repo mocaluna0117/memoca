@@ -5,7 +5,7 @@ import { api } from "@convex/_generated/api";
 import { vault } from "@/lib/crypto/vault";
 import { db, getMeta, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
-import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
+import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc, writeUnseen } from "@/lib/sync/docs";
 import { attachmentRefs } from "@/lib/sync/ydoc";
 import {
   type Allowance,
@@ -21,6 +21,7 @@ import {
 import { prepareImage } from "./compress";
 import { idFromRef, refFor } from "./ref";
 import { rewriteRefInDoc, withRelockLock } from "./relock-copies";
+import { addSealedFiles, recordKeyOf, sealFiles } from "@/lib/vault/sealed-record";
 
 /**
  * Images stored before this device could write WebP (Safari, before S4)
@@ -289,6 +290,8 @@ async function convertOne(
     file: new File([prepared.blob], renamed(file.name, prepared.mime), { type: prepared.mime }),
     prepared,
     locked: file.locked,
+    // In each locked note's record in the edit that points it at the copy.
+    recordedByCaller: true,
   });
   const copy = idFromRef(ref)!;
   // On the server before any note points at it: a copy that never got there
@@ -424,9 +427,21 @@ function rewriteIn(noteId: string, file: Convertible, ref: string): Promise<numb
       const note = await db().notes.get(noteId);
       if (!note || note.purged || note.locked !== file.locked) return 0;
       if (note.locked && !vault.isUnlocked) return 0;
+      // The copy made for a locked note, its own: in its sealed record, in
+      // the edit that points it there (see vault/sealed-record), sealed now.
+      const copyId = idFromRef(ref)!;
+      const own = note.locked && (await db().attachments.get(copyId))?.noteId === noteId;
+      const recordKey = own ? await recordKeyOf(note) : null;
+      const sealed = recordKey ? await sealFiles(recordKey, [copyId]) : null;
       const doc = await acquireDoc(noteId);
       try {
-        const changed = rewriteRefInDoc(doc, refFor(file.attachmentId), ref);
+        if (recordKey) writeUnseen(doc, noteId, recordKey.epoch);
+        let changed = 0;
+        doc.transact(() => {
+          // First: the rest of the edit is not taken in anywhere without it.
+          if (sealed) addSealedFiles(doc, sealed);
+          changed = rewriteRefInDoc(doc, refFor(file.attachmentId), ref);
+        });
         // In storage before the run goes on, as a lock's copies are.
         if (changed > 0) await flushDoc(noteId);
         return changed;

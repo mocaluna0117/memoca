@@ -7,7 +7,8 @@ import { sha256Hex, toArrayBuffer } from "@/lib/bytes";
 import { ctx } from "@/lib/crypto/context";
 import { open, seal } from "@/lib/crypto/primitives";
 import { VaultLockedError, vault } from "@/lib/crypto/vault";
-import { type PendingUpload, db } from "@/lib/db";
+import { type PendingUpload, db, getMeta } from "@/lib/db";
+import { META } from "@/lib/db/meta";
 import type { Attachment } from "@/lib/types";
 import { enqueue } from "@/lib/sync/outbox";
 import { copiedBlob } from "./blob-copy";
@@ -16,6 +17,7 @@ import { purgeMediaCache } from "./media-cache";
 import { shownType } from "./shown-type";
 
 import { refFor } from "./ref";
+import { sealedFileOwners } from "@/lib/vault/sealed-record";
 
 export { REF_PREFIX, idFromRef, refFor } from "./ref";
 
@@ -249,8 +251,28 @@ export async function stageUpload(opts: {
   copyOf?: string;
   /** Not to be sent until the note is locked: a copy made for its lock. */
   heldForLock?: boolean;
+  /**
+   * Set when the caller writes the file in a locked note's sealed record
+   * itself, in the edit that points the note at it (a copy, a converted
+   * image): not written here, nor the vault kept open for it.
+   */
+  recordedByCaller?: boolean;
 }): Promise<string> {
   watchVault();
+  if (opts.recordedByCaller) return stageHeld(opts);
+  // A locked note's file is written in its sealed record as it is staged:
+  // the vault is kept open until then (see recordOwnFile), and not for
+  // another note's file.
+  const release = vault.hold();
+  try {
+    if ((await db().notes.get(opts.noteId))?.locked !== true) release();
+    return await stageHeld(opts);
+  } finally {
+    release();
+  }
+}
+
+async function stageHeld(opts: Parameters<typeof stageUpload>[0]): Promise<string> {
   const attachmentId = uuidv7();
   const category = categoryOf(opts.prepared?.mime ?? opts.file.type);
 
@@ -268,7 +290,8 @@ export async function stageUpload(opts: {
   const database = db();
   // Read now, not when the editor was set up: the note may have been locked
   // since, and a locked note's file is marked as one from the start.
-  const locked = opts.locked === true || (await database.notes.get(opts.noteId))?.locked === true;
+  const noteLocked = (await database.notes.get(opts.noteId))?.locked === true;
+  const locked = opts.locked === true || noteLocked;
   await database.pendingUploads.put({
     attachmentId,
     noteId: opts.noteId,
@@ -299,8 +322,71 @@ export async function stageUpload(opts: {
     seq: 0,
   });
 
+  // A locked note's own, in its sealed record, before the note can point at
+  // it: shown and taken for the note's only as sealed, wherever its row says
+  // it is (see vault/sealed-record).
+  if (noteLocked && !opts.recordedByCaller) {
+    // Locked since this was asked for, maybe: kept open until then too.
+    const release = vault.hold();
+    try {
+      const { recordOwnFile } = await import("@/lib/vault/record-writes");
+      await recordOwnFile(opts.noteId, attachmentId);
+    } finally {
+      release();
+    }
+  }
+
   objectUrls.set(attachmentId, urlFor(prepared.blob));
   return refFor(attachmentId);
+}
+
+/** Whether a locked note's sealed record, as read here, says the file is its own. */
+async function ownedByLocked(attachmentId: string): Promise<boolean> {
+  const owners = sealedFileOwners(attachmentId);
+  if (owners.length === 0) return false;
+  const notes = await db().notes.bulkGet(owners);
+  // Gone from here since, its files with it: what the server says of them
+  // now is no note's word.
+  return notes.some((note) => note === undefined || note.locked === true);
+}
+
+/** How long a file a locked note shows waits for every locked note's record to be read. */
+const INDEX_WAIT_MS = 120_000;
+const INDEX_RETRY_MS = 5_000;
+
+/**
+ * Who a file is asked for: a locked note, to wait for every locked note's
+ * record ("wait") or not ("now"); a note that is not locked ("no"). Not
+ * said: as a locked note open here that shows it, if any, "now".
+ */
+export type ForLocked = "wait" | "now" | "no";
+
+/**
+ * A file not to be taken from the row here: one that is not sealed, nor on
+ * its way up from here, where a locked note's sealed record says it is its
+ * own. Such a row may be the server's, with whatever bytes it likes, said to
+ * be any note's: not shown, nor read for a copy.
+ *
+ * For a locked note ({@link ForLocked}), a plain row is taken only once
+ * every locked note's record here has been read (vault/record-writes
+ * indexSealedFiles): it may be another locked note's file.
+ */
+async function notAsSealed(attachmentId: string, forLocked?: ForLocked): Promise<boolean> {
+  const database = db();
+  if (await database.pendingUploads.get(attachmentId)) return false;
+  if ((await database.attachments.get(attachmentId))?.locked) return false;
+  if (await ownedByLocked(attachmentId)) return true;
+  if (forLocked === "no") return false;
+  const { openLockedNoteShows } = await import("@/lib/sync/docs");
+  const wanted = forLocked ?? ((await openLockedNoteShows(attachmentId)) ? "now" : undefined);
+  if (!wanted) return false;
+  const { indexSealedFiles } = await import("@/lib/vault/record-writes");
+  const until = Date.now() + INDEX_WAIT_MS;
+  while (!vault.isUnlocked || !(await indexSealedFiles())) {
+    if (wanted === "now" || !vault.isUnlocked || Date.now() > until) return true;
+    await new Promise((resolve) => setTimeout(resolve, INDEX_RETRY_MS));
+  }
+  return ownedByLocked(attachmentId);
 }
 
 /** A file waiting to go up that will be encrypted when it does. */
@@ -606,7 +692,10 @@ async function trimBlobCache(): Promise<void> {
 }
 
 /** Files being looked up, shared by everyone who asks for one meanwhile. */
-const resolving = new Map<string, Promise<string | null>>();
+/** What a lookup found: a URL, and for the server's URL of a plain row, the note the row was for. */
+type Found = { url: string; plainOf?: string } | null;
+
+const resolving = new Map<string, Promise<Found>>();
 
 /**
  * Turns a `memoca://` reference into something an `<img>` or `<video>` can use.
@@ -617,27 +706,43 @@ const resolving = new Map<string, Promise<string | null>>();
  * drawing it again) would each make a URL, of which only the last is kept,
  * and the other would outlive the vault's close.
  */
-export function resolveAttachment(
+export async function resolveAttachment(
   client: ConvexReactClient,
   attachmentId: string,
+  { forLocked }: { forLocked?: ForLocked } = {},
 ): Promise<string | null> {
-  const running = resolving.get(attachmentId);
-  if (running) return running;
-  const started = lookUp(client, attachmentId).finally(() => {
-    if (resolving.get(attachmentId) === started) resolving.delete(attachmentId);
-  });
-  resolving.set(attachmentId, started);
-  return started;
+  watchVault();
+  // Asked as the caller's kind of note, each for itself: what one may be
+  // shown, another may not.
+  if (await notAsSealed(attachmentId, forLocked)) return null;
+  let lookup = resolving.get(attachmentId);
+  if (!lookup) {
+    const started = lookUp(client, attachmentId).finally(() => {
+      if (resolving.get(attachmentId) === started) resolving.delete(attachmentId);
+    });
+    resolving.set(attachmentId, started);
+    lookup = started;
+  }
+  const found = await lookup;
+  if (!found) return null;
+  if (found.plainOf !== undefined) {
+    // The server's URL for a plain row, the lookup shared with whoever asked
+    // meanwhile: asked again for this caller's kind of note, of the row as
+    // it is now (it may have been another meanwhile, and back).
+    const now = await db().attachments.get(attachmentId);
+    if (!now || now.locked || now.noteId !== found.plainOf) return null;
+    if (await notAsSealed(attachmentId, forLocked === "wait" ? "now" : forLocked)) return null;
+  }
+  return found.url;
 }
 
-async function lookUp(client: ConvexReactClient, attachmentId: string): Promise<string | null> {
-  watchVault();
+async function lookUp(client: ConvexReactClient, attachmentId: string): Promise<Found> {
   const cached = objectUrls.get(attachmentId);
   if (cached) {
     // A locked file's URL is handed out only while the vault is open. Closing
     // it revokes them all, so one still here was made as it closed, or is for
     // a file locked since: it goes, and the file is looked up as it is now.
-    if (vault.isUnlocked || !(await needsVault(attachmentId))) return cached;
+    if (vault.isUnlocked || !(await needsVault(attachmentId))) return { url: cached };
     URL.revokeObjectURL(cached);
     objectUrls.delete(attachmentId);
   }
@@ -653,7 +758,7 @@ async function lookUp(client: ConvexReactClient, attachmentId: string): Promise<
     // the cache goes oldest kept first.
     const url = urlFor(local.blob);
     objectUrls.set(attachmentId, url);
-    return url;
+    return { url };
   } else if (local) {
     // Lost on the device (see inMemory): from the server, which has it.
     await database.blobs.delete(attachmentId);
@@ -667,7 +772,7 @@ async function lookUp(client: ConvexReactClient, attachmentId: string): Promise<
     // A copy: the row is written again as it goes up (see inMemory).
     const url = urlFor(await copied(waiting.blob));
     objectUrls.set(attachmentId, url);
-    return url;
+    return { url };
   }
 
   const row = await database.attachments.get(attachmentId);
@@ -676,16 +781,29 @@ async function lookUp(client: ConvexReactClient, attachmentId: string): Promise<
   // shown, from whatever note shows it. Its note was locked elsewhere and its
   // row has not reached this device yet (shown once it has), or the row is
   // not what was stored.
-  if (!row.locked && (await database.notes.get(row.noteId))?.locked) return null;
+  if (!row.locked) {
+    const note = await database.notes.get(row.noteId);
+    if (note?.locked) return null;
+    // Nor from a locked note deleted here (vault/unlock-proof lockMarks).
+    if (!note && (await getMeta<Record<string, number>>(META.lockMarks, {}))[row.noteId] !== undefined) {
+      return null;
+    }
+  }
 
   const urls = await client.query(api.attachments.urls, { attachmentIds: [attachmentId] });
   const remote = urls[attachmentId];
   if (!remote) return null;
+  // The row changed while the server was asked (said to be sealed now, or
+  // another note's): what was asked for is not what it is. Not shown: the
+  // lookup was shared by whoever asked meanwhile, each having checked it as
+  // it is now.
+  const now = await database.attachments.get(attachmentId);
+  if (!now || now.locked !== row.locked || now.noteId !== row.noteId) return null;
 
   if (!row.locked) {
     // Plain files are served straight from storage and cached by the service
     // worker; no need to hold a copy in memory.
-    return remote;
+    return { url: remote, plainOf: row.noteId };
   }
   if (!row.wrappedKey || !row.contentIv || !vault.isUnlocked) return null;
 
@@ -715,7 +833,7 @@ async function lookUp(client: ConvexReactClient, attachmentId: string): Promise<
   if (generation !== started || !vault.isUnlocked) return null;
   const url = urlFor(new Blob([toArrayBuffer(plain)], { type: mime }));
   objectUrls.set(attachmentId, url);
-  return url;
+  return { url };
 }
 
 /**
@@ -730,7 +848,9 @@ async function lookUp(client: ConvexReactClient, attachmentId: string): Promise<
 export async function loadAttachmentBlob(
   client: ConvexReactClient,
   attachmentId: string,
+  { forLocked }: { forLocked?: ForLocked } = {},
 ): Promise<Blob> {
+  if (await notAsSealed(attachmentId, forLocked)) throw new AttachmentUnavailableError("missing");
   const database = db();
   const waiting = await database.pendingUploads.get(attachmentId);
   if (waiting) {
@@ -760,7 +880,8 @@ export async function loadAttachmentBlob(
     );
   });
   const download = async () => {
-    const url = await resolveAttachment(client, attachmentId);
+    // Asked again as the same kind of note: the row may have changed since.
+    const url = await resolveAttachment(client, attachmentId, { forLocked });
     if (!url) throw new AttachmentUnavailableError("missing");
     const response = await fetch(url).catch(() => {
       throw new AttachmentUnavailableError(navigator.onLine ? "missing" : "offline");

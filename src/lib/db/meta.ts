@@ -50,6 +50,18 @@ export const META = {
   unlockJob: "unlockJob",
   /** Notes this device set out to lock, with the epoch each had then (vault/cascade). */
   lockIntents: "lockIntents",
+  /** For each of those, the folder whose lock it was to be locked for (vault/lock-intents). */
+  lockIntentFolders: "lockIntentFolders",
+  /**
+   * Locked notes the person moved here from under one folder's lock, to be
+   * written in their sealed record as under another's, or none (vault/record-writes).
+   */
+  lockMoves: "lockMoves",
+  /**
+   * What each locked note's sealed record says of its files, as read here at
+   * its epoch and how far it reached: read again once either moves (vault/record-writes).
+   */
+  sealedIndex: "sealedIndex",
   /** Unlocks of notes held locked here, not taken: no proof of the person's yet (vault/unlock-proof). */
   heldUnlocks: "heldUnlocks",
   /** Notes deleted here while locked, with their epoch: one under such an id is not taken as plaintext (vault/unlock-proof). */

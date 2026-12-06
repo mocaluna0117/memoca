@@ -34,8 +34,14 @@ describe("a note written in a locked folder", () => {
     });
     expect((await db().bodies.get(noteId))?.text).toBeNull();
 
-    const ops = (await db().outbox.toArray()).filter((op) => op.entityId === noteId);
+    const all = (await db().outbox.toArray()).filter((op) => op.entityId === noteId);
+    const ops = all.filter((op) => op.kind === "note");
     expect(ops).toHaveLength(1);
+    // Its sealed record (vault/sealed-record), and nothing else, goes as an edit: sealed.
+    const edits = all.filter((op) => op.kind !== "note");
+    expect(edits.map((op) => op.kind)).toEqual(["update"]);
+    expect((edits[0]!.payload as { iv?: ArrayBuffer }).iv).toBeDefined();
+    expect(JSON.stringify(all)).not.toContain("秘密の題名");
     const payload = ops[0]!.payload as {
       create: { lock?: { keyEpoch: number } };
       title: { value: string | null; sealed?: unknown };
