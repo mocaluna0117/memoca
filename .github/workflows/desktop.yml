@@ -86,6 +86,9 @@ jobs:
           key="${RUNNER_TEMP//\\//}/build-update.key"
           password="$(node -p "require('node:crypto').randomBytes(16).toString('hex')")"
           pnpm tauri signer generate --ci --password "$password" --write-keys "$key" >/dev/null
+          # Thrown away, and taken by no app: kept out of the log all the same.
+          echo "::add-mask::$(cat "$key")"
+          echo "::add-mask::$password"
           {
             echo "TAURI_SIGNING_PRIVATE_KEY=$(cat "$key")"
             echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$password"
@@ -156,6 +159,9 @@ jobs:
           key="${RUNNER_TEMP//\\//}/build-update.key"
           password="$(node -p "require('node:crypto').randomBytes(16).toString('hex')")"
           pnpm tauri signer generate --ci --password "$password" --write-keys "$key" >/dev/null
+          # Thrown away, and taken by no app: kept out of the log all the same.
+          echo "::add-mask::$(cat "$key")"
+          echo "::add-mask::$password"
           {
             echo "TAURI_SIGNING_PRIVATE_KEY=$(cat "$key")"
             echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$password"
@@ -250,6 +256,8 @@ jobs:
           else
             password="$(node -p "require('node:crypto').randomBytes(16).toString('hex')")"
             pnpm tauri signer generate --ci --password "$password" --write-keys "$RUNNER_TEMP/stand-in.key" >/dev/null
+            echo "::add-mask::$(cat "$RUNNER_TEMP/stand-in.key")"
+            echo "::add-mask::$password"
             echo "$password" > "$RUNNER_TEMP/stand-in.password"
             pubkey="$(cat "$RUNNER_TEMP/stand-in.key.pub")"
           fi
