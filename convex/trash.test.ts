@@ -80,7 +80,7 @@ describe("purging a note whose words went into another (a quick note tab put int
   async function writtenThenTrashed(as: Awaited<ReturnType<typeof signedIn>>) {
     await as.mutation(api.sync.push, { deviceId: "device-1", ops: [noteOp("c", "n1")] });
     await as.mutation(api.sync.push, { deviceId: "device-1", ops: [update("u1", "n1")] });
-    const through = (await as.query(api.sync.pull, { since: 0 })).updates.at(-1)!.seq;
+    const through = (await as.query(api.sync.pull, { since: 0 }))!.updates.at(-1)!.seq;
     await as.mutation(api.sync.push, {
       deviceId: "device-1",
       ops: [trashNote("tr", "n1", 3000, stamp(3000))],
@@ -104,6 +104,7 @@ describe("purging a note whose words went into another (a quick note tab put int
       seen: { n1: { through, deviceId: "device-1" } },
     });
     expect(result.kept).toEqual(["n1"]);
+    expect(result.left).toEqual([]);
     expect(await purged(t)).toBe(false);
   });
 
@@ -128,7 +129,7 @@ describe("purging a note whose words went into another (a quick note tab put int
     const as = await signedIn(t);
     await as.mutation(api.sync.push, { deviceId: "device-1", ops: [noteOp("c", "n1")] });
     await as.mutation(api.sync.push, { deviceId: "device-2", ops: [update("u1", "n1")] });
-    const through = (await as.query(api.sync.pull, { since: 0 })).updates.at(-1)!.seq;
+    const through = (await as.query(api.sync.pull, { since: 0 }))!.updates.at(-1)!.seq;
     await as.mutation(api.sync.push, {
       deviceId: "device-1",
       ops: [trashNote("tr", "n1", 3000, stamp(3000))],
@@ -160,6 +161,7 @@ describe("purging a note whose words went into another (a quick note tab put int
       seen: { n1: { through, deviceId: "device-1" } },
     });
     expect(result.kept).toEqual(["n1"]);
+    expect(result.left).toEqual([]);
     expect(await purged(t)).toBe(false);
   });
 
@@ -174,7 +176,7 @@ describe("purging a note whose words went into another (a quick note tab put int
       trashedAt: { n1: stamp(3000) },
       seen: { n1: { through, deviceId: "device-1" } },
     });
-    const pulled = await as.query(api.sync.pull, { since: 0 });
+    const pulled = (await as.query(api.sync.pull, { since: 0 }))!;
     expect(pulled.notes.find((n) => n.noteId === "n1")).toMatchObject({
       purged: true,
       purgedFor: "merge",
@@ -197,6 +199,7 @@ describe("purging a note whose words went into another (a quick note tab put int
       seen: { n1: { through, deviceId: "device-1" } },
     });
     expect(result.kept).toEqual(["n1"]);
+    expect(result.left).toEqual([]);
     expect(await purged(t)).toBe(false);
   });
 
@@ -212,7 +215,7 @@ describe("purging a note whose words went into another (a quick note tab put int
       deviceId: "device-1",
       ops: ids.map((id, i) => trashNote(`tr${i}`, id, 3000, stamp(3000))),
     });
-    const through = (await as.query(api.sync.pull, { since: 0 })).headSeq;
+    const through = (await as.query(api.sync.pull, { since: 0 }))!.headSeq;
 
     const result = await as.mutation(api.trash.purge, {
       folderIds: [],
@@ -230,6 +233,31 @@ describe("purging a note whose words went into another (a quick note tab put int
     expect(gone.length + result.left.length).toBe(ids.length);
   });
 
+  test("asked so, a note given with nothing said of it: kept, and named", async () => {
+    const t = setup();
+    const as = await signedIn(t);
+    const through = await writtenThenTrashed(as);
+    await as.mutation(api.sync.push, { deviceId: "device-1", ops: [noteOp("c2", "n2")] });
+    await as.mutation(api.sync.push, {
+      deviceId: "device-1",
+      ops: [trashNote("tr2", "n2", 3000, stamp(3000))],
+    });
+
+    const result = await as.mutation(api.trash.purge, {
+      folderIds: [],
+      noteIds: ["n1", "n2"],
+      trashedAt: { n1: stamp(3000), n2: stamp(3000) },
+      seen: { n1: { through, deviceId: "device-1" } },
+    });
+    expect(result.kept).toEqual(["n2"]);
+    expect(result.left).toEqual([]);
+    const notes = await t.run((ctx) => ctx.db.query("notes").collect());
+    expect(Object.fromEntries(notes.map((n) => [n.noteId, n.purged]))).toEqual({
+      n1: true,
+      n2: false,
+    });
+  });
+
   test("asked without it, as older clients do: purged as before, whoever wrote in it", async () => {
     const t = setup();
     const as = await signedIn(t);
@@ -242,7 +270,7 @@ describe("purging a note whose words went into another (a quick note tab put int
       trashedAt: { n1: stamp(3000) },
     });
     expect(await purged(t)).toBe(true);
-    const pulled = await as.query(api.sync.pull, { since: 0 });
+    const pulled = (await as.query(api.sync.pull, { since: 0 }))!;
     expect(pulled.notes.find((n) => n.noteId === "n1")!.purgedFor).toBeUndefined();
   });
 });

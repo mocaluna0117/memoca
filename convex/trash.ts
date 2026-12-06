@@ -251,7 +251,8 @@ async function purgeTargets(
   folderIds: string[],
   noteIds: string[],
   trashedAt: Record<string, Stamp> = {},
-  seen: Record<string, Seen> = {},
+  /** Asked as a merge asks (see purgeArgs): a note with no entry in it is not purged. */
+  seen?: Record<string, Seen>,
 ): Promise<{
   freed: number;
   progressed: boolean;
@@ -351,8 +352,13 @@ async function purgeTargets(
       .query("notes")
       .withIndex("by_user_note", (q) => q.eq("userId", user._id).eq("noteId", noteId))
       .unique();
-    const asker = seen[noteId];
+    const asker = seen?.[noteId];
     if (!note || note.purged) continue;
+    if (seen && !asker) {
+      // Asked as a merge asks, with nothing said of it: not known to be safe to purge.
+      kept.push(noteId);
+      continue;
+    }
     if (!stillTrashed(note, trashedAt[noteId])) {
       // Taken out of the trash meanwhile: said so, to one that asks as a merge does.
       if (asker) kept.push(noteId);
@@ -402,8 +408,9 @@ const purgeArgs = {
   /**
    * For a note whose words went into another (a quick note's tab put into
    * another, lib/quick/merge): how far the asking device had it, and which
-   * device it is. Not purged, and named in what is answered (`written`), if
+   * device it is. Not purged, and named in what is answered (`kept`), if
    * another device wrote in it past that: what it wrote would go with it.
+   * Nor is a note given without an entry here, once this is given at all.
    * Asked so, a purge is one round: what it did not reach is answered
    * (`left`), for the device to ask again.
    */
