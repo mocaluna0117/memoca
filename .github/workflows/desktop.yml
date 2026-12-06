@@ -14,7 +14,8 @@ name: Desktop
 #   (src-tauri/src/updater.rs); a draft is not seen.
 #
 # Not signed by Apple or Microsoft: see docs/DESKTOP.md for opening it the
-# first time. Updates are signed with the key in the TAURI_SIGNING_* secrets.
+# first time. Updates are signed with the key in the TAURI_SIGNING_* secrets,
+# in a job of their own (sign), after the builds.
 
 on:
   push:
@@ -26,14 +27,14 @@ on:
 permissions:
   contents: write
 
-# The update signing key (TAURI_SIGNING_*) is given to the two build steps
-# of a tag's run only, which sign (a build of main, or one asked for by
-# hand, makes no update and has no key): not to the whole run, where every
-# dependency's install script, the caches and the publish job could read
-# it. A key read once signs an update every installed app takes. For the
-# same reason the actions in the jobs that sign are pinned to a commit, not
-# a tag a compromised repository could move (the tag they stood for beside
-# each).
+# The update signing key (TAURI_SIGNING_*) is given to one step only: the
+# sign job's, on a tag's run, which runs nothing but the Tauri CLI. Not to a
+# build, where every dependency's install and build scripts run (a tag's
+# build signs its update with a key made there and thrown away, which no
+# app takes), nor to the whole run. A key read once signs an update every
+# installed app takes. For the same reason the actions are pinned to a
+# commit, not a tag a compromised repository could move (the tag they stood
+# for beside each).
 env:
   RELEASE: ${{ startsWith(github.ref, 'refs/tags/') }}
 
@@ -75,13 +76,25 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test
 
+      # A tag's build makes its update signed with a key made here and thrown
+      # away, which no app takes: the sign job signs it again with the real
+      # one.
+      - name: A key for the build, made here and thrown away
+        if: ${{ env.RELEASE == 'true' }}
+        run: |
+          set -euo pipefail
+          key="${RUNNER_TEMP//\\//}/build-update.key"
+          password="$(node -p "require('node:crypto').randomBytes(16).toString('hex')")"
+          pnpm tauri signer generate --ci --password "$password" --write-keys "$key" >/dev/null
+          {
+            echo "TAURI_SIGNING_PRIVATE_KEY=$(cat "$key")"
+            echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$password"
+          } >> "$GITHUB_ENV"
+
       - name: Build, and draft a release for a tag
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # A tag's build only: no other build makes an update to sign.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         with:
           projectPath: desktop
           tauriScript: pnpm tauri
@@ -132,13 +145,26 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test
 
+      # A tag's build makes its update signed with a key made here and thrown
+      # away, which no app takes: the sign job signs it again with the real
+      # one.
+      - name: A key for the build, made here and thrown away
+        if: ${{ env.RELEASE == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="${RUNNER_TEMP//\\//}/build-update.key"
+          password="$(node -p "require('node:crypto').randomBytes(16).toString('hex')")"
+          pnpm tauri signer generate --ci --password "$password" --write-keys "$key" >/dev/null
+          {
+            echo "TAURI_SIGNING_PRIVATE_KEY=$(cat "$key")"
+            echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$password"
+          } >> "$GITHUB_ENV"
+
       - name: Build, and add to the draft release for a tag
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # A tag's build only: no other build makes an update to sign.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         with:
           projectPath: desktop
           tauriScript: pnpm tauri
@@ -162,34 +188,143 @@ jobs:
           name: Memoca-windows
           path: desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
 
+  sign:
+    name: Sign the update
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      # No cache: what runs beside the key comes from the lockfile, not from
+      # a cache another run could have filled.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+
+      # For the Tauri CLI; no install script runs.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+
+      # A tag's: the update's files from the draft, as the builds put them
+      # there. Any other run: stand-ins, and a key made here for them, so the
+      # same steps are tried on every change.
+      - name: The files to sign
+        env:
+          GH_TOKEN: ${{ env.RELEASE == 'true' && secrets.GITHUB_TOKEN || '' }}
+        run: |
+          set -euo pipefail
+          files="$RUNNER_TEMP/update"
+          mkdir -p "$files"
+          if [ "$RELEASE" = true ]; then
+            version="${TAG#desktop-v}"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir "$files"
+          else
+            version="$(jq -r .version package.json)"
+            base="https://github.com/$GITHUB_REPOSITORY/releases/download/desktop-v$version"
+            jq -n --arg v "$version" --arg base "$base" '{version: $v, platforms: {
+              "darwin-aarch64": {url: "\($base)/Memoca_universal.app.tar.gz", signature: "build"},
+              "windows-x86_64": {url: "\($base)/Memoca_\($v)_x64-setup.exe", signature: "build"}}}' > "$files/latest.json"
+          fi
+          jq -r '.platforms[].url | split("/") | last' "$files/latest.json" | sort -u > "$RUNNER_TEMP/names"
+          if grep -vqE '^[A-Za-z0-9][A-Za-z0-9._+-]*$' "$RUNNER_TEMP/names"; then
+            echo "not a file name in latest.json"; exit 1
+          fi
+          mapfile -t names < "$RUNNER_TEMP/names"
+          for name in "${names[@]}"; do
+            if [ "$RELEASE" = true ]; then
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$files"
+            else
+              echo "a stand-in for $name" > "$files/$name"
+            fi
+          done
+          if [ "$RELEASE" = true ]; then
+            pubkey="$(jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json)"
+          else
+            password="$(node -p "require('node:crypto').randomBytes(16).toString('hex')")"
+            pnpm tauri signer generate --ci --password "$password" --write-keys "$RUNNER_TEMP/stand-in.key" >/dev/null
+            echo "$password" > "$RUNNER_TEMP/stand-in.password"
+            pubkey="$(cat "$RUNNER_TEMP/stand-in.key.pub")"
+          fi
+          { echo "VERSION=$version"; echo "PUBKEY=$pubkey"; } >> "$GITHUB_ENV"
+
+      # The one step that holds the key, and runs nothing but the Tauri CLI:
+      # each file signed for this version (the trusted comment's version:,
+      # without which apps from 0.4.23 take no update: requireSignedVersion).
+      - name: Sign them
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE" != true ]; then
+            TAURI_SIGNING_PRIVATE_KEY="$(cat "$RUNNER_TEMP/stand-in.key")"
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat "$RUNNER_TEMP/stand-in.password")"
+            export TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          fi
+          mapfile -t names < "$RUNNER_TEMP/names"
+          for name in "${names[@]}"; do
+            pnpm tauri signer sign --app-version "$VERSION" "$RUNNER_TEMP/update/$name" >/dev/null < /dev/null
+          done
+
+      # Each signature found good as the apps check one, with the key they
+      # hold, before it is put in latest.json (scripts/update-signatures.mjs).
+      - name: Check them, into latest.json
+        run: node scripts/update-signatures.mjs sign-into "$PUBKEY" "$VERSION" "$RUNNER_TEMP/update/latest.json" "$RUNNER_TEMP/update"
+
+      - name: Put them in the draft
+        if: ${{ env.RELEASE == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        working-directory: ${{ runner.temp }}/update
+        run: |
+          set -euo pipefail
+          mapfile -t names < "$RUNNER_TEMP/names"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber latest.json "${names[@]/%/.sig}"
+
   publish:
     name: Publish the release
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
-    needs: [macos, windows]
+    needs: [sign]
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ github.ref_name }}
     steps:
-      - name: Check the draft holds every file, of this version
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      # Every file of this version, and each platform's update signed for it
+      # with the key the apps hold (scripts/update-signatures.mjs: as an app
+      # checks it, from 0.4.23 the version: of the trusted comment as well).
+      - name: Check the draft holds every file, of this version, signed
         run: |
           set -euo pipefail
           version="${TAG#desktop-v}"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json --output latest.json
-          jq -e --arg v "$version" '.version == $v' latest.json
-          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64; do
-            jq -e --arg p "$platform" '(.platforms[$p].signature // "") | length > 0' latest.json
-            # Signed for this version (the trusted comment's version:): apps
-            # from 0.4.23 take no update whose signature does not say so
-            # (tauri.conf.json's requireSignedVersion).
-            jq -r --arg p "$platform" '.platforms[$p].signature' latest.json | base64 -d \
-              | grep '^trusted comment:' | tr '\t' '\n' | grep -xF "version:$version" >/dev/null \
-              || { echo "not signed for $version: $platform"; exit 1; }
-          done
           assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-          for wanted in "Memoca_${version}_universal.dmg" "Memoca_${version}_x64-setup.exe" Memoca_universal.app.tar.gz; do
+          for wanted in "Memoca_${version}_universal.dmg" "Memoca_${version}_x64-setup.exe" Memoca_universal.app.tar.gz latest.json; do
             grep -qxF "$wanted" <<<"$assets" || { echo "missing: $wanted"; exit 1; }
           done
+          files="$RUNNER_TEMP/update"
+          mkdir -p "$files"
+          for name in latest.json "Memoca_${version}_x64-setup.exe" Memoca_universal.app.tar.gz; do
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$files"
+          done
+          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64; do
+            jq -e --arg p "$platform" '.platforms[$p].url' "$files/latest.json" >/dev/null \
+              || { echo "no update for $platform"; exit 1; }
+          done
+          node desktop/scripts/update-signatures.mjs check \
+            "$(jq -r .plugins.updater.pubkey desktop/src-tauri/tauri.conf.json)" \
+            "$version" "$files/latest.json" "$files"
 
       # Installed apps take only the latest release published.
       - name: Publish it, as the latest

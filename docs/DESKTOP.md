@@ -233,6 +233,7 @@ cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
 - ビルドには ad-hoc の署名（`tauri.conf.json` の `signingIdentity: "-"`）だけを付けます。Apple シリコンでは、署名のないアプリは開けないためです。
 
 - リリースのビルドは、更新の署名に鍵が要ります（`TAURI_SIGNING_PRIVATE_KEY` と `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。鍵はリポジトリの外にあり、GitHub の Secrets にも入っています。鍵をなくすと、入っているアプリはもう自動で更新できません（新しい鍵の版を手で入れ直すことになります）。
+  - CI では、鍵を「署名」のジョブの 1 つのステップにだけ渡します。そのステップは Tauri の CLI のほかは何も動かしません（0.4.26 から。それまではビルドのステップに渡していました）。Mac 版と Windows 版のビルドでは、たくさんの依存パッケージのスクリプトが動くので、鍵は渡さず、その場で作って捨てる鍵で更新用のファイルを作らせます（その署名は、アプリが受け付けません）。署名のジョブが、下書きから更新用のファイルを取り、本物の鍵でその版の署名をし直し、アプリと同じやり方（`desktop/scripts/update-signatures.mjs`）で確かめてから、`latest.json` と署名のファイルを置き換えます。タグでない実行でも、同じ手順を、その場で作った鍵と代わりのファイルで試します。
 
 ### CI での確かめ
 
@@ -249,7 +250,7 @@ cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
 
 1. `desktop/package.json`・`desktop/src-tauri/tauri.conf.json`・`desktop/src-tauri/Cargo.toml` の版をそろえて上げます。
 2. `desktop-v<版>`（例：`desktop-v0.2.0`）のタグを push します。
-3. GitHub Actions の「Desktop」が `.dmg`・Windows のインストーラー・更新用のファイル（`latest.json` と署名）を作り、下書きのリリースに置きます。Mac 版と Windows 版のビルド、Windows 版を入れて動かす確認が通り、下書きにその版のファイルがそろっていれば（`latest.json` の版と 3 つの署名、`.dmg`・インストーラー・Mac の更新用ファイル）、そのまま Latest として公開します（0.4.21 から。それまでは手で公開していました）。タグを push してから 10 分ほどで公開され、入っているアプリは 10 分ごとに探すので、その後 10 分ほどで届きます（窓を閉じているときに入れます）。
+3. GitHub Actions の「Desktop」が `.dmg`・Windows のインストーラー・更新用のファイル（`latest.json` と署名）を作り、下書きのリリースに置きます。署名のジョブが、更新用のファイルに本物の鍵で署名し直します。Mac 版と Windows 版のビルド、Windows 版を入れて動かす確認が通り、下書きにその版のファイルがそろっていれば（`latest.json` の版、`.dmg`・インストーラー・Mac の更新用ファイル、そして更新用のファイルの署名がアプリに組み込んだ鍵のもので、その版のものであること）、そのまま Latest として公開します（0.4.21 から。それまでは手で公開していました）。タグを push してから 10 分ほどで公開され、入っているアプリは 10 分ごとに探すので、その後 10 分ほどで届きます（窓を閉じているときに入れます）。
    - 公開を止めたいときは、Actions の実行を「Cancel workflow」で止めます。どれかが失敗したときは公開されず、下書きのまま残ります。
    - 手で公開するときは `gh release edit desktop-v<版> --draft=false --latest`（アプリは Latest のリリースの `latest.json` だけを見ます。0.3.0 は公開しても Latest にならず、これで直した）。
 
