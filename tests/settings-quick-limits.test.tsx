@@ -49,4 +49,15 @@ describe("the quick note's limits, in the settings page", () => {
     expect(quickLimit("images")).toBe(75);
     expect(images!.value).toBe("75");
   });
+
+  test("set in another window meanwhile: shown as it is now", async () => {
+    await act(async () => root.render(<QuickLimits />));
+    const [images] = fields();
+    expect(images!.value).toBe("50");
+    await act(async () => {
+      localStorage.setItem(QUICK_LIMITS.images.key, "20");
+      window.dispatchEvent(new StorageEvent("storage", { key: QUICK_LIMITS.images.key }));
+    });
+    expect(images!.value).toBe("20");
+  });
 });

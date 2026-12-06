@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { type QuickLimit, QUICK_LIMITS, setQuickLimit, useQuickLimit } from "@/lib/quick/limits";
@@ -13,8 +13,13 @@ function LimitRow({ kind, label, unit }: { kind: QuickLimit; label: string; unit
   const id = useId();
   const kept = useQuickLimit(kind);
   const [typed, setTyped] = useState(String(kept));
-  // Changed in another window meanwhile: shown as it is now.
-  useEffect(() => setTyped(String(kept)), [kept]);
+  // Changed in another window meanwhile: shown as it is now. Adjusted while
+  // rendering, as a value derived from what is kept, not in an effect.
+  const [shown, setShown] = useState(kept);
+  if (kept !== shown) {
+    setShown(kept);
+    setTyped(String(kept));
+  }
   const { min, max } = QUICK_LIMITS[kind];
   const keep = () => setTyped(String(setQuickLimit(kind, typed.trim() === "" ? kept : typed)));
   return (
