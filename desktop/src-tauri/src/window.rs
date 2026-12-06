@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse};
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, Rect, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
@@ -33,9 +33,17 @@ pub fn origin() -> Url {
     Url::parse("https://memoca-app.vercel.app").unwrap()
 }
 
-/// Whether an address is one of Memoca's own pages.
+/// Whether an address is one of Memoca's own pages: on its scheme, at its
+/// origin. (A blob: of a Memoca page's has Memoca's origin too, to the url
+/// crate, and is not one: see [`is_memocas_blob`].)
 pub fn is_memoca(url: &Url) -> bool {
-    url.origin() == origin().origin()
+    url.scheme() == origin().scheme() && url.origin() == origin().origin()
+}
+
+/// Whether an address is a file a Memoca page made itself (blob:), as one
+/// it saves is: what Memoca's own window lets it save (app_window.rs).
+pub fn is_memocas_blob(url: &Url) -> bool {
+    url.scheme() == "blob" && url.origin() == origin().origin()
 }
 
 /// The pages the window shows: the quick note, signing in, taking the code
@@ -160,6 +168,18 @@ pub fn bridge() -> String {
     )
 }
 
+/// What a page in one of the windows is given when it asks for the camera,
+/// the microphone, the screen, where the computer is, what the clipboard
+/// holds, and the like: none of them, which Memoca's pages never ask for
+/// (its reminders are the app's own). Downloads one after another, as the
+/// system would have it.
+pub fn permission(kind: PermissionKind) -> PermissionResponse {
+    match kind {
+        PermissionKind::AutomaticDownloads => PermissionResponse::Default,
+        _ => PermissionResponse::Deny,
+    }
+}
+
 /// Opens a web address in the browser; anything else is let go.
 pub fn open_outside(app: &AppHandle, url: &Url) {
     if matches!(url.scheme(), "http" | "https") {
@@ -253,6 +273,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             sign_in::on_navigation(&guard, LABEL, url);
             may_go(&guard, url)
         })
+        .on_permission_request(|_, kind| permission(kind))
         // A link opened in a new window (target=_blank, window.open) goes
         // to the browser, rather than nowhere.
         .on_new_window(move |url, _| {
@@ -930,6 +951,38 @@ mod focus_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_is_given_no_camera_microphone_or_the_like() {
+        for kind in [
+            PermissionKind::Microphone,
+            PermissionKind::Camera,
+            PermissionKind::Geolocation,
+            PermissionKind::Notifications,
+            PermissionKind::ClipboardRead,
+            PermissionKind::DisplayCapture,
+            PermissionKind::Other,
+        ] {
+            assert_eq!(permission(kind), PermissionResponse::Deny, "{kind:?}");
+        }
+        assert_eq!(
+            permission(PermissionKind::AutomaticDownloads),
+            PermissionResponse::Default
+        );
+    }
+
+    #[test]
+    fn only_memocas_own_pages_are_memocas_and_its_files_are_not_pages() {
+        let page = |address: &str| Url::parse(address).unwrap();
+        assert!(is_memoca(&page("https://memoca-app.vercel.app/app?n=1")));
+        assert!(!is_memoca(&page("blob:https://memoca-app.vercel.app/5f1c")));
+        assert!(!is_memoca(&page("http://memoca-app.vercel.app/app")));
+        assert!(!is_memoca(&page("https://memoca-app.vercel.app.example.com/")));
+        assert!(is_memocas_blob(&page("blob:https://memoca-app.vercel.app/5f1c")));
+        assert!(!is_memocas_blob(&page("blob:https://example.com/5f1c")));
+        assert!(!is_memocas_blob(&page("https://memoca-app.vercel.app/x.pdf")));
+        assert!(!is_windows_page(&page("blob:https://memoca-app.vercel.app/quick")));
+    }
 
     const SCREEN: Area = Area {
         x: 0.0,

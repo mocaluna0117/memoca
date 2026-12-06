@@ -15,6 +15,7 @@ mod clipboard;
 mod commands;
 mod corner;
 mod device_unlock;
+mod downloads;
 mod memory;
 #[cfg(target_os = "macos")]
 mod previous_app;
@@ -82,20 +83,47 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     )
 }
 
+/// What a second launch asks of the one running (Windows): Memoca's own
+/// window (--app), the quick note's (launched as the app is), or nothing
+/// but its link (memoca://, which only the sign-in uses: a link a site
+/// sends brings no window out by itself, see sign_in::on_link).
+#[derive(Debug, PartialEq)]
+enum Asked {
+    App,
+    Quick,
+    Nothing,
+}
+
+fn second_launch(args: &[String]) -> (Vec<url::Url>, Asked) {
+    let links: Vec<url::Url> = args
+        .iter()
+        .skip(1)
+        .filter_map(|arg| url::Url::parse(arg).ok())
+        .filter(|url| url.scheme() == "memoca")
+        .collect();
+    let asked = if args.iter().any(|arg| arg == "--app") {
+        Asked::App
+    } else if links.is_empty() {
+        Asked::Quick
+    } else {
+        Asked::Nothing
+    };
+    (links, asked)
+}
+
 fn main() {
     let builder = tauri::Builder::default()
         // First: a second launch shows this one's window instead (Memoca's
         // own, launched with --app), and hands over the link it was opened with.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            for arg in args.iter().skip(1) {
-                if let Ok(url) = url::Url::parse(arg) {
-                    sign_in::on_link(app, &url);
-                }
+            let (links, asked) = second_launch(&args);
+            for url in &links {
+                sign_in::on_link(app, url);
             }
-            if args.iter().any(|arg| arg == "--app") {
-                app_window::open(app);
-            } else {
-                window::show(app, window::Place::Cursor);
+            match asked {
+                Asked::App => app_window::open(app),
+                Asked::Quick => window::show(app, window::Place::Cursor),
+                Asked::Nothing => {}
             }
         }))
         .plugin(tauri_plugin_deep_link::init())
@@ -271,4 +299,28 @@ fn main() {
             api.prevent_exit();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        std::iter::once("memoca.exe")
+            .chain(list.iter().copied())
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn a_second_launch_by_a_link_brings_no_window_out_by_itself() {
+        let (links, asked) = second_launch(&args(&["memoca://auth?code=x&state=y"]));
+        assert_eq!(links.len(), 1);
+        assert_eq!(asked, Asked::Nothing);
+        let (links, asked) = second_launch(&args(&["https://example.com/"]));
+        assert!(links.is_empty());
+        assert_eq!(asked, Asked::Quick);
+        assert_eq!(second_launch(&args(&[])).1, Asked::Quick);
+        assert_eq!(second_launch(&args(&["--app"])).1, Asked::App);
+    }
 }

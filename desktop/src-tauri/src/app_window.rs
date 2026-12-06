@@ -15,7 +15,7 @@
 //! sites open in the browser; files the page saves go to Downloads.
 
 use crate::settings::{AppWindow, Store};
-use crate::{activation, sign_in, window};
+use crate::{activation, downloads, sign_in, window};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,9 +36,17 @@ pub const KEPT: StateFlags = StateFlags::SIZE
     .union(StateFlags::MAXIMIZED);
 
 /// Memoca's pages but those only the browser goes through to sign the app
-/// in (src/app/desktop): /desktop/sign-in and /desktop/handoff.
+/// in (src/app/desktop): /desktop/sign-in and /desktop/handoff. Pages only:
+/// not the server's answers (/api), Next's files or the service worker's,
+/// nor any file (a name with a dot), nor an address spelled with escapes,
+/// none of which the site's own pages have.
 fn is_app_page(url: &Url) -> bool {
-    window::is_memoca(url) && !matches!(url.path(), "/desktop/sign-in" | "/desktop/handoff")
+    let path = url.path();
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    window::is_memoca(url)
+        && !matches!(path, "/desktop/sign-in" | "/desktop/handoff")
+        && !matches!(first, "api" | "_next" | "serwist")
+        && !path.contains(|c| c == '.' || c == '%')
 }
 
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -518,6 +526,7 @@ fn create(app: &AppHandle, url: Url, shown: bool) -> tauri::Result<()> {
             window::open_outside(&opener, &url);
             NewWindowResponse::Deny
         })
+        .on_permission_request(|_, kind| window::permission(kind))
         .on_download(move |_, event| saved(&saver, event));
     #[cfg(target_os = "windows")]
     let builder = builder.additional_browser_args(&window::browser_args());
@@ -577,13 +586,21 @@ fn create(app: &AppHandle, url: Url, shown: bool) -> tauri::Result<()> {
     Ok(())
 }
 
-/// A file the page saves (a note as PDF, an attachment): into Downloads,
-/// under its own name, numbered if one is there already (as wry and
-/// WebView2 have it), and shown there once it is.
+/// A file the page saves (a note as PDF, an attachment): only one a Memoca
+/// page made, or at one of Memoca's addresses; into Downloads, under a name
+/// of its own there, numbered if one is there already (downloads.rs);
+/// marked as from the internet once it is, and shown there.
 fn saved(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
     let downloads = app.state::<Downloads>();
     match event {
         DownloadEvent::Requested { url, destination } => {
+            if !downloads::may_save(&url) {
+                return false;
+            }
+            let Ok(dir) = app.path().download_dir() else {
+                return false;
+            };
+            *destination = downloads::place_in(&dir, destination);
             downloads
                 .0
                 .lock()
@@ -593,6 +610,7 @@ fn saved(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
         DownloadEvent::Finished { url, path, success } => {
             let going = downloads.0.lock().unwrap().remove(url.as_str());
             if let (true, Some(path)) = (success, path.or(going)) {
+                downloads::mark_from_internet(&path);
                 let _ = app.opener().reveal_item_in_dir(path);
             }
         }
@@ -618,6 +636,21 @@ mod tests {
         assert!(is_app_page(&page("/quick")));
         assert!(!is_app_page(&page("/desktop/sign-in")));
         assert!(!is_app_page(&page("/desktop/handoff")));
+        for not_a_page in [
+            "/api/auth/error",
+            "/api",
+            "/_next/static/chunks/x.js",
+            "/serwist/sw.js",
+            "/manifest.webmanifest",
+            "/icons/x.png",
+            "/%61pi/auth/error",
+            "/app/%2e%2e/api",
+        ] {
+            assert!(!is_app_page(&page(not_a_page)), "{not_a_page}");
+        }
+        assert!(!is_app_page(
+            &Url::parse("blob:https://memoca-app.vercel.app/5f1c").unwrap()
+        ));
         assert!(!is_app_page(
             &Url::parse("https://accounts.google.com/").unwrap()
         ));

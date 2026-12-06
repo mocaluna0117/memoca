@@ -1,6 +1,6 @@
 [package]
 name = "memoca"
-version = "0.4.24"
+version = "0.4.25"
 description = "Memoca のデスクトップ版：即席メモの窓"
 authors = ["mocaluna0117"]
 license = "GPL-3.0-only"
@@ -34,6 +34,8 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSArray", "NSURL", "NSProcessInfo", "NSBundle", "NSSet", "NSNotification", "NSOperation", "block2"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "LAError", "block2"] }
 block2 = "0.6"
+# A file saved from Memoca's own window marked as from the internet (downloads.rs).
+libc = "0.2"
 security-framework = "3"
 security-framework-sys = "2"
 core-foundation = "0.10"

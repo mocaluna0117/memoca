@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 /// Both registered, as the settings have them: whether each took (one the
 /// same as the quick note's is left to it, and counts as taken).
@@ -103,9 +103,32 @@ fn toggle_app(app: &AppHandle) {
     }
 }
 
+/// Keys every app uses, which a hotkey would take from all of them while
+/// Memoca runs: copy, cut, paste, undo and redo, select all, close and quit
+/// (⌘ on a Mac, Ctrl elsewhere, Shift or not); the way between apps; and,
+/// on Windows, Alt+F4.
+fn reserved(shortcut: &Shortcut) -> bool {
+    let mac = cfg!(target_os = "macos");
+    let mods = shortcut.mods;
+    let primary = if mac { Modifiers::SUPER } else { Modifiers::CONTROL };
+    let editing = matches!(
+        shortcut.key,
+        Code::KeyC | Code::KeyV | Code::KeyX | Code::KeyZ | Code::KeyY | Code::KeyA | Code::KeyQ | Code::KeyW
+    );
+    if editing && (mods == primary || mods == primary | Modifiers::SHIFT) {
+        return true;
+    }
+    let switcher = if mac { Modifiers::SUPER } else { Modifiers::ALT };
+    if shortcut.key == Code::Tab && (mods == switcher || mods == switcher | Modifiers::SHIFT) {
+        return true;
+    }
+    !mac && shortcut.key == Code::F4 && mods == Modifiers::ALT
+}
+
 /// A hotkey as the settings page asks for one, or why it will not do: not
-/// one at all ("invalid"), or one that would take keys typed everywhere
-/// ("needsModifier": a key alone, or with Shift alone, but for F1 to F24).
+/// one at all ("invalid"), one that would take keys typed everywhere
+/// ("needsModifier": a key alone, or with Shift alone, but for F1 to F24),
+/// or the keys of what every app does ("reserved": copy, paste, quit…).
 fn check(keys: &str) -> Result<Shortcut, &'static str> {
     let shortcut: Shortcut = keys.parse().map_err(|_| "invalid")?;
     let held = Modifiers::ALT | Modifiers::CONTROL | Modifiers::SUPER | Modifiers::META;
@@ -116,6 +139,9 @@ fn check(keys: &str) -> Result<Shortcut, &'static str> {
         .is_some_and(|number| (1..=24).contains(&number));
     if !shortcut.mods.intersects(held) && !function_key {
         return Err("needsModifier");
+    }
+    if reserved(&shortcut) {
+        return Err("reserved");
     }
     Ok(shortcut)
 }
@@ -155,8 +181,8 @@ pub fn hotkeys_get(app: AppHandle) -> Hotkeys {
 
 /// One of the hotkeys changed (`which`: "quick" or "app"), kept and
 /// registered at once; or, if it will not do, left as it was, and why:
-/// "invalid", "needsModifier", "same" (the other's keys, which one of them
-/// would then never have), or "taken" (another app has them).
+/// "invalid", "needsModifier", "reserved", "same" (the other's keys, which
+/// one of them would then never have), or "taken" (another app has them).
 #[tauri::command]
 pub async fn hotkeys_set(app: AppHandle, which: String, keys: String) -> Result<Hotkeys, String> {
     let quick = match which.as_str() {
@@ -255,6 +281,34 @@ mod tests {
         assert_eq!(check("M").unwrap_err(), "needsModifier");
         assert_eq!(check("Shift+M").unwrap_err(), "needsModifier");
         assert_eq!(check("Space").unwrap_err(), "needsModifier");
+    }
+
+    #[test]
+    fn the_keys_every_app_uses_are_not_taken() {
+        for keys in [
+            "CmdOrCtrl+C",
+            "CmdOrCtrl+V",
+            "CmdOrCtrl+X",
+            "CmdOrCtrl+Z",
+            "CmdOrCtrl+Shift+Z",
+            "CmdOrCtrl+A",
+            "CmdOrCtrl+Q",
+            "CmdOrCtrl+W",
+            "CmdOrCtrl+Shift+V",
+        ] {
+            assert_eq!(check(keys).unwrap_err(), "reserved", "{keys}");
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(check("Cmd+Tab").unwrap_err(), "reserved");
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(check("Alt+Tab").unwrap_err(), "reserved");
+            assert_eq!(check("Alt+F4").unwrap_err(), "reserved");
+        }
+        // With another key held, or another letter: theirs to choose.
+        assert!(check("CmdOrCtrl+Shift+M").is_ok());
+        assert!(check("CmdOrCtrl+Alt+C").is_ok());
+        assert!(check("Alt+V").is_ok());
     }
 
     #[test]

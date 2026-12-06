@@ -74,6 +74,11 @@ impl Pending {
         }
     }
 
+    /// Whether a sign-in started here is waiting for its link back.
+    fn waiting(&self) -> bool {
+        self.verifier().is_some()
+    }
+
     /// The verifier of the sign-in started, not too late, for a code pasted
     /// in. It stays: a code mistyped, or from an older page, is turned away
     /// by Memoca, and the right one can be pasted after it.
@@ -237,15 +242,19 @@ pub fn take_sign_in(ready: State<'_, Ready>) -> Option<Handoff> {
 }
 
 /// memoca://auth?code=&state=, from the browser: taken for the sign-in
-/// started, if it is that one's. One for another (an older page's) brings
-/// the window out, to start again; any other link is let go.
+/// started, if it is that one's. One for another (an older page's), while
+/// a sign-in is waiting, brings the window out, to start again or paste the
+/// code; with none waiting, it does nothing, as any other link: a site can
+/// send such a link, and the window would come out over it, keys and all.
 pub fn on_link(app: &AppHandle, url: &Url) {
     let Some((code, state)) = parse_link(url) else {
         return;
     };
-    match app.state::<Pending>().take_for(&state) {
+    let pending = app.state::<Pending>();
+    match pending.take_for(&state) {
         Some((verifier, window)) => complete(app, &code, verifier, &window),
-        None => window::show(app, window::Place::Cursor),
+        None if pending.waiting() => window::show(app, window::Place::Cursor),
+        None => {}
     }
 }
 
@@ -355,6 +364,13 @@ mod tests {
         );
         assert_eq!(pending.take_for("mine"), None);
         assert_eq!(started("mine", WAIT).take_for("mine"), None);
+    }
+
+    #[test]
+    fn a_link_for_no_sign_in_waiting_brings_nothing_out() {
+        assert!(started("mine", Duration::ZERO).waiting());
+        assert!(!started("mine", WAIT).waiting());
+        assert!(!Pending::default().waiting());
     }
 
     #[test]

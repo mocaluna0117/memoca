@@ -27,11 +27,13 @@ permissions:
   contents: write
 
 # The update signing key (TAURI_SIGNING_*) is given to the two build steps
-# only, which sign: not to the whole run, where every dependency's install
-# script, the caches and the publish job could read it. A key read once
-# signs an update every installed app takes. For the same reason the
-# actions in the jobs that sign are pinned to a commit, not a tag a
-# compromised repository could move (the tag they stood for beside each).
+# of a tag's run only, which sign (a build of main, or one asked for by
+# hand, makes no update and has no key): not to the whole run, where every
+# dependency's install script, the caches and the publish job could read
+# it. A key read once signs an update every installed app takes. For the
+# same reason the actions in the jobs that sign are pinned to a commit, not
+# a tag a compromised repository could move (the tag they stood for beside
+# each).
 env:
   RELEASE: ${{ startsWith(github.ref, 'refs/tags/') }}
 
@@ -77,12 +79,14 @@ jobs:
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # A tag's build only: no other build makes an update to sign.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         with:
           projectPath: desktop
           tauriScript: pnpm tauri
-          args: --target universal-apple-darwin
+          # Not a tag's: built with no update to sign (tauri.no-updater.conf.json).
+          args: --target universal-apple-darwin${{ env.RELEASE != 'true' && ' --config src-tauri/tauri.no-updater.conf.json' || '' }}
           tagName: ${{ env.RELEASE == 'true' && github.ref_name || '' }}
           releaseName: Memoca デスクトップ版 ${{ github.ref_name }}
           releaseBody: 署名なしの Mac 版と Windows 版です。初めて開くときの手順は docs/DESKTOP.md を見てください。
@@ -132,11 +136,14 @@ jobs:
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # A tag's build only: no other build makes an update to sign.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.RELEASE == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         with:
           projectPath: desktop
           tauriScript: pnpm tauri
+          # Not a tag's: built with no update to sign (tauri.no-updater.conf.json).
+          args: ${{ env.RELEASE != 'true' && '--config src-tauri/tauri.no-updater.conf.json' || '' }}
           tagName: ${{ env.RELEASE == 'true' && github.ref_name || '' }}
           releaseName: Memoca デスクトップ版 ${{ github.ref_name }}
           releaseBody: 署名なしの Mac 版と Windows 版です。初めて開くときの手順は docs/DESKTOP.md を見てください。
