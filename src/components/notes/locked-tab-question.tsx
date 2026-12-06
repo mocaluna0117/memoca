@@ -85,7 +85,8 @@ export function useTabQuestion(
       cancelled = true;
     };
   }, [doc, tabId, savedTo, lock, arrived, again]);
-  return [doc ? question : null, () => setAgain((count) => count + 1)];
+  // Only this tab's: for a moment after a switch, the last one's is still held.
+  return [doc && question?.tabId === tabId ? question : null, () => setAgain((count) => count + 1)];
 }
 
 /**

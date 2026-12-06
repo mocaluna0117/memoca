@@ -242,6 +242,9 @@ mod tests {
         assert_eq!(name("Setup.LNK"), "Setup.LNK.txt");
         assert_eq!(name("installer.dmg"), "installer.dmg");
         assert_eq!(name(".."), "download");
+        assert_eq!(name("a|b*c?\"<>.txt"), "abc.txt");
+        // On Windows "a:" is a drive, and goes with the folder.
+        #[cfg(not(windows))]
         assert_eq!(name("a:b*c?.txt"), "abc.txt");
     }
 
