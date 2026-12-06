@@ -8,6 +8,7 @@ import { ZERO_STAMP, isNewer } from "@/lib/hlc";
 import { purgeMediaCache } from "@/lib/media/media-cache";
 import type { Folder, Note } from "@/lib/types";
 import { dropIntents } from "@/lib/vault/lock-intents";
+import { openUnsentSealed } from "@/lib/vault/unsent-sealed";
 import {
   heldUnlocks,
   holdUnlock,
@@ -173,6 +174,9 @@ export async function applyBatch(
   // and the note left as it is. Checked before the transaction, which
   // opening a proof with the vault would end.
   const hold = await unlocksToHold(batch.notes, taken);
+  // What this device typed into a note unlocked elsewhere and has not sent,
+  // sealed under the key the unlock leaves: opened while it is in hand.
+  const unsealed = await openUnsentSealed(batch.notes, hold);
   // Locked notes deleted here (vault/unlock-proof lockMarks): read when first needed, and again after a purge.
   let marks: Record<string, number> | undefined;
   const needBodies = new Set<string>();
@@ -239,6 +243,19 @@ export async function applyBatch(
         }
         const merged = local ? mergeNote(local, remote) : toNote(remote);
         await database.notes.put(merged);
+        if (local?.locked && !merged.locked && unsealed.size > 0) {
+          // Kept as typed, under the epoch they were typed in, to go again
+          // under the new one (sync/engine rebaseNote), as unlocking here keeps them.
+          for (const update of await database.updates
+            .where("noteId")
+            .equals(remote.noteId)
+            .toArray()) {
+            const plain = unsealed.get(String(update.localId));
+            if (plain && update.iv && update.pushed === 0) {
+              await database.updates.put({ ...update, data: plain, iv: undefined });
+            }
+          }
+        }
         // An unlock held from before, which the note has moved past (locked
         // again elsewhere, or this one taken).
         await letGoHeld([remote.noteId], merged.keyEpoch);
