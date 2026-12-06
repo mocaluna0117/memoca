@@ -54,6 +54,12 @@ export const META = {
   heldUnlocks: "heldUnlocks",
   /** Notes deleted here while locked, with their epoch: one under such an id is not taken as plaintext (vault/unlock-proof). */
   lockMarks: "lockMarks",
+  /**
+   * Locked files the server said were deleted, each with the note it was
+   * made for: a row under such an id naming another note is not the file's
+   * (sync/apply).
+   */
+  fileNotes: "fileNotes",
   /** Copies of other notes' files the server refused, and what they copied. */
   refusedCopies: "refusedCopies",
   /**

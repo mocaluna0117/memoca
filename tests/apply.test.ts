@@ -89,6 +89,54 @@ describe("a pull that removes things", () => {
   });
 });
 
+describe("a file stays the note's it was made for", () => {
+  const locked = (over: Partial<Attachment> = {}) =>
+    file("f1", {
+      locked: true,
+      mime: null,
+      name: null,
+      wrappedKey: { ct: new ArrayBuffer(8), iv: new ArrayBuffer(12) },
+      contentIv: new ArrayBuffer(12),
+      ...over,
+    } as Partial<Attachment>);
+
+  test("a row naming another note is not taken: the file kept as this device has it, and the cursor moves on", async () => {
+    await db().attachments.put(locked());
+    await applyBatch(
+      batch({ attachments: [file("f1", { noteId: "n2", locked: false, seq: 3 })] as never }),
+    );
+    const row = await db().attachments.get("f1");
+    expect(row).toMatchObject({ noteId: "n1", locked: true, seq: 1 });
+    expect(await getMeta<number>(META.cursor, 0)).toBe(2);
+  });
+
+  test("nor once the file, locked, was deleted here", async () => {
+    await db().attachments.put(locked());
+    await applyBatch(batch({ attachments: [locked({ deletedAt: 5, seq: 2 })] as never }));
+    expect(await db().attachments.get("f1")).toBeUndefined();
+    await applyBatch(
+      batch({
+        attachments: [file("f1", { noteId: "n2", locked: false, seq: 3 })] as never,
+        cursor: 3,
+      }),
+    );
+    expect(await db().attachments.get("f1")).toBeUndefined();
+  });
+
+  test("a row for its own note is taken as ever: plain once that note is unlocked; a file never seen here, or a plain one deleted, as it comes", async () => {
+    await db().attachments.put(locked());
+    await applyBatch(batch({ attachments: [file("f1", { locked: false, seq: 3 })] as never }));
+    expect(await db().attachments.get("f1")).toMatchObject({ noteId: "n1", locked: false, seq: 3 });
+
+    await applyBatch(batch({ attachments: [file("f2", { noteId: "n3" })] as never }));
+    expect((await db().attachments.get("f2"))?.noteId).toBe("n3");
+
+    await applyBatch(batch({ attachments: [file("f2", { noteId: "n3", deletedAt: 5 })] as never }));
+    await applyBatch(batch({ attachments: [file("f2", { noteId: "n4", seq: 6 })] as never }));
+    expect((await db().attachments.get("f2"))?.noteId).toBe("n4");
+  });
+});
+
 describe("a file locked on another device", () => {
   afterEach(() => vi.unstubAllGlobals());
 

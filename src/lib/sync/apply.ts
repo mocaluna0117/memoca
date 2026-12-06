@@ -2,7 +2,7 @@
 
 import type { FunctionReturnType } from "convex/server";
 import type { api } from "@convex/_generated/api";
-import { db, setMeta } from "@/lib/db";
+import { db, getMeta, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { ZERO_STAMP, isNewer } from "@/lib/hlc";
 import { purgeMediaCache } from "@/lib/media/media-cache";
@@ -354,16 +354,39 @@ export async function applyBatch(
         }
       }
 
+      // Locked files deleted here, with their notes: read when first needed.
+      let fileNotes: Record<string, string> | undefined;
+      let fileNotesChanged = false;
       for (const remote of batch.attachments) {
+        const before = await database.attachments.get(remote.attachmentId);
         if (remote.deletedAt !== null) {
+          // A locked file's note kept past its row (see below).
+          if (before?.locked) {
+            fileNotes ??= await getMeta<Record<string, string>>(META.fileNotes, {});
+            fileNotes[remote.attachmentId] = before.noteId;
+            fileNotesChanged = true;
+          }
           await database.attachments.delete(remote.attachmentId);
           await database.blobs.delete(remote.attachmentId);
           continue;
         }
-        const before = await database.attachments.get(remote.attachmentId);
+        // A file is the note's it was made for, for good: the server never
+        // gives one to another (attachments.reserve). A row under its id
+        // naming another note is not the file's, and is not taken: a locked
+        // note's image, said to be a plain note's, would be shown from the
+        // server, and copied into the locked note as its own (media/
+        // relock-copies). The note as this device has it, or, the file
+        // deleted here while locked, as it had it then.
+        let owner = before?.noteId;
+        if (owner === undefined) {
+          fileNotes ??= await getMeta<Record<string, string>>(META.fileNotes, {});
+          owner = fileNotes[remote.attachmentId];
+        }
+        if (owner !== undefined && owner !== remote.noteId) continue;
         if (remote.locked && before && !before.locked) filesLocked = true;
         await database.attachments.put({ ...remote });
       }
+      if (fileNotesChanged) await setMeta(META.fileNotes, fileNotes);
 
       await setMeta(META.cursor, batch.cursor);
       await setMeta(META.lastSyncAt, Date.now());
