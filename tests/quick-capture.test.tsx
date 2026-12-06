@@ -2,11 +2,12 @@ import "fake-indexeddb/auto";
 import type React from "react";
 import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import * as Y from "yjs";
 import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
-import { DRAFT_DELAY_MS, MAX_TABS, keepDraft, loadTabs, newTabId } from "@/lib/quick/draft";
+import { DRAFT_DELAY_MS, keepDraft, loadTabs, maxTabs, newTabId } from "@/lib/quick/draft";
+import { QUICK_LIMITS, setQuickLimit } from "@/lib/quick/limits";
 import { imageUrls, quickKey } from "@/lib/quick/body";
 import { SHELL_HIDDEN } from "@/lib/quick/shell";
 import { readSaved } from "@/lib/quick/tabs";
@@ -1182,7 +1183,9 @@ describe("the quick note's images", () => {
     expect(field().readOnly).toBe(false);
   });
 
-  test("the limit, said of a batch, is still said once the first of them is ready", async () => {
+  test("the limit, as this device is set, said of a batch, is still said once the first of them is ready", async () => {
+    setQuickLimit("images", 10);
+    onTestFinished(() => localStorage.removeItem(QUICK_LIMITS.images.key));
     await render();
     await paste(...Array.from({ length: 11 }, (_, at) => png(`${at + 1}.png`)));
     expect(blocks()).toHaveLength(10);
@@ -1552,7 +1555,7 @@ describe("the quick note's Todo tab", () => {
   });
 
   test("with the most tabs there may be and it shown: what is shared goes into the last tab, not lost", async () => {
-    const ids = Array.from({ length: MAX_TABS }, () => newTabId());
+    const ids = Array.from({ length: maxTabs() }, () => newTabId());
     await setMeta(`${META.quickTabs}:${ME}`, { userKey: ME, ids: [...ids, TODO_TAB_ID], active: TODO_TAB_ID });
     await renderShared("window=1&text=共有された文");
     expect(field().value).toBe("共有された文");

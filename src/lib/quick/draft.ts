@@ -5,6 +5,7 @@ import { uuidv7 } from "uuidv7";
 import { db, getMeta, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { copiedBlob } from "@/lib/media/blob-copy";
+import { quickLimit } from "@/lib/quick/limits";
 import { quickLines } from "@/lib/quick/text";
 import { QUICK_TAB_PREFIX, TODO_TAB_ID, isQuickTab } from "@/lib/quick/todo-id";
 import { setNoteTrashed } from "@/lib/sync/mutations";
@@ -309,8 +310,8 @@ export type QuickTabs = {
   fresh?: string;
 };
 
-/** The most tabs the quick note keeps open. */
-export const MAX_TABS = 20;
+/** The most tabs the quick note keeps open, the Todo's not counted: as this device is set (lib/quick/limits). */
+export const maxTabs = () => quickLimit("tabs");
 
 /** Where an account's tabs are kept: each its own, another's never written over. */
 const tabsKey = (userKey: string) => `${META.quickTabs}:${userKey}`;
@@ -335,7 +336,7 @@ const NOTE_MADE_WITHIN_MS = 10 * 60 * 1000;
 /**
  * This device's tabs closed elsewhere: their notes in the trash, or, made
  * long ago, nowhere on this device (purged from the trash, and the row
- * with it). Kept, they counted against MAX_TABS (+ doing nothing at all),
+ * with it). Kept, they counted against maxTabs (+ doing nothing at all),
  * and one purged came back as an empty tab whose note the server no
  * longer takes.
  */
@@ -433,7 +434,7 @@ export function loadTabs(userKey: string): Promise<QuickTabs> {
 
 /**
  * A new, empty tab, after the others, shown; none (null) past
- * {@link MAX_TABS}. The empty one made for this device, out of sight where
+ * {@link maxTabs}. The empty one made for this device, out of sight where
  * the account has tabs of its own (useQuickTabs), holds no place against
  * one asked for: with the most there may be, it goes for the new one
  * (counted, it left + doing nothing at 19 tabs in sight). Not while it is
@@ -444,7 +445,7 @@ export async function openTab(userKey: string): Promise<string | null> {
   let made: string | null = null;
   await changeTabs(userKey, (tabs) => {
     let { ids, fresh } = tabs;
-    if (ids.filter((id) => id !== TODO_TAB_ID).length >= MAX_TABS) {
+    if (ids.filter((id) => id !== TODO_TAB_ID).length >= maxTabs()) {
       if (!fresh || fresh !== spare || fresh === tabs.active || !ids.includes(fresh)) return tabs;
       ids = ids.filter((id) => id !== fresh);
       fresh = undefined;
@@ -500,7 +501,7 @@ export function addFreshTab(userKey: string): Promise<QuickTabs> {
 
 /**
  * The Todo's tab shown: put first, if it is not open, there being one Todo
- * (lib/quick/todo). Not counted against MAX_TABS.
+ * (lib/quick/todo). Not counted against maxTabs.
  */
 export function openTodoTab(userKey: string): Promise<QuickTabs> {
   return changeTabs(userKey, (tabs) => {

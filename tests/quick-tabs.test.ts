@@ -3,19 +3,20 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { getMeta, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import {
-  MAX_TABS,
   closeTab,
   forgetTabs,
   goneTabs,
   keepDraft,
   loadDraft,
   loadTabs,
+  maxTabs,
   newTabId,
   openTab,
   showTab,
   shownIsHidden,
 } from "@/lib/quick/draft";
 import { db } from "@/lib/db";
+import { QUICK_LIMITS, setQuickLimit } from "@/lib/quick/limits";
 import { TODO_TAB_ID } from "@/lib/quick/todo-id";
 
 const ME = "user-me";
@@ -64,14 +65,14 @@ describe("the quick note's tabs", () => {
     const second = await openTab(ME);
     expect((await loadTabs(ME)).ids).toEqual([first, second]);
     expect((await loadTabs(ME)).active).toBe(second);
-    for (let i = 2; i < MAX_TABS; i += 1) await openTab(ME);
-    expect((await loadTabs(ME)).ids).toHaveLength(MAX_TABS);
+    for (let i = 2; i < maxTabs(); i += 1) await openTab(ME);
+    expect((await loadTabs(ME)).ids).toHaveLength(maxTabs());
     // The empty one made for this device (out of sight where the account has
     // tabs of its own) holds no place against one asked for: it goes.
     const more = await openTab(ME);
     expect(more).not.toBeNull();
     const full = await loadTabs(ME);
-    expect(full.ids).toHaveLength(MAX_TABS);
+    expect(full.ids).toHaveLength(maxTabs());
     expect(full.ids).not.toContain(first);
     expect(full.active).toBe(more);
     // Then no more: none opened, the tabs as they were.
@@ -79,19 +80,38 @@ describe("the quick note's tabs", () => {
     expect(await loadTabs(ME)).toEqual(full);
   });
 
+  test("as many as this device is set to keep: 30 at first, more or fewer as set", async () => {
+    expect(maxTabs()).toBe(30);
+    setQuickLimit("tabs", 3);
+    try {
+      const first = (await loadTabs(ME)).active;
+      await db().notes.add({ noteId: first, preview: "書いたこと", deletedAt: null, purged: false } as never);
+      await openTab(ME);
+      await openTab(ME);
+      expect(await openTab(ME)).toBeNull();
+      expect((await loadTabs(ME)).ids).toHaveLength(3);
+      // Set fewer than are open: those stay, and none more is opened.
+      setQuickLimit("tabs", 2);
+      expect((await loadTabs(ME)).ids).toHaveLength(3);
+      expect(await openTab(ME)).toBeNull();
+    } finally {
+      localStorage.removeItem(QUICK_LIMITS.tabs.key);
+    }
+  });
+
   test("the device's own tab keeps its place once something is written in it", async () => {
     const first = (await loadTabs(ME)).active;
     await db().notes.add({ noteId: first, preview: "書いたこと", deletedAt: null, purged: false } as never);
-    for (let i = 1; i < MAX_TABS; i += 1) await openTab(ME);
+    for (let i = 1; i < maxTabs(); i += 1) await openTab(ME);
     expect(await openTab(ME)).toBeNull();
     const tabs = await loadTabs(ME);
-    expect(tabs.ids).toHaveLength(MAX_TABS);
+    expect(tabs.ids).toHaveLength(maxTabs());
     expect(tabs.ids).toContain(first);
   });
 
   test("the device's own empty tab, the one shown, keeps its place when there are the most there may be", async () => {
     const first = (await loadTabs(ME)).active;
-    for (let i = 1; i < MAX_TABS; i += 1) await openTab(ME);
+    for (let i = 1; i < maxTabs(); i += 1) await openTab(ME);
     await showTab(ME, first);
     expect(await openTab(ME)).toBeNull();
     expect((await loadTabs(ME)).ids).toContain(first);
@@ -142,7 +162,7 @@ describe("tabs closed on another device", () => {
   test("forgotten, they no longer count against the most there may be, and another is shown in their place", async () => {
     const first = (await loadTabs(ME)).ids[0]!;
     const gone: string[] = [];
-    for (let i = 1; i < MAX_TABS; i++) gone.push((await openTab(ME))!);
+    for (let i = 1; i < maxTabs(); i++) gone.push((await openTab(ME))!);
     await showTab(ME, first);
     expect(await openTab(ME)).toBeNull();
     const tabs = await forgetTabs(ME, gone);

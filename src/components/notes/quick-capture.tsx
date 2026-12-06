@@ -64,12 +64,12 @@ import {
   setImageUrl,
 } from "@/lib/quick/body";
 import {
-  MAX_TABS,
   type SavedAs,
   addFreshTab,
   closeTab,
   forgetTabs,
   loadTabs,
+  maxTabs,
   openTab,
   openTodoTab,
   rememberUnsaved,
@@ -79,6 +79,7 @@ import {
   unsaved,
   useQuickTabs,
 } from "@/lib/quick/draft";
+import { quickLimit } from "@/lib/quick/limits";
 import { makeTabNote, onSavedChange, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { LockedTabQuestion, useTabQuestion } from "@/components/notes/locked-tab-question";
 import { rememberWrittenHere } from "@/lib/quick/written-here";
@@ -152,8 +153,6 @@ const folderName = (folder: Folder | undefined) =>
 
 /** What a tab holds of text now: its text, and what its body says (lib/quick/body quickKey). */
 const textOf = (doc: Y.Doc) => ({ text: extractText(doc), key: quickKey(doc) });
-/** The most images one quick note takes. */
-const MAX_IMAGES = 10;
 /** How long after the writing in a tab pauses it is kept as written here (lib/quick/written-here). */
 const REMEMBER_AFTER_MS = 1_000;
 
@@ -332,7 +331,7 @@ function Tabbed({
           if (last) {
             await showTab(userKey, last);
             tab = last;
-            toast(t.quick.tabsFull(MAX_TABS), { id: "quick-tabs-full" });
+            toast(t.quick.tabsFull(maxTabs()), { id: "quick-tabs-full" });
           }
         }
         if (current) setShare({ tab, text: shared });
@@ -418,7 +417,7 @@ function Tabbed({
     moving();
     // As many as there may be: said, rather than + (and ⌘T) doing nothing.
     void openTab(userKey).then((made) => {
-      if (made === null) toast(t.quick.tabsFull(MAX_TABS), { id: "quick-tabs-full" });
+      if (made === null) toast(t.quick.tabsFull(maxTabs()), { id: "quick-tabs-full" });
     });
   };
   const openTodo = () => {
@@ -920,8 +919,10 @@ function Capture({
       say({ kind: "refused", message: t.quick.imagesOnly });
       return Promise.reject(new Error("not an image"));
     }
-    if (!body || imageUrls(body).length + preparing.current.size >= MAX_IMAGES) {
-      say({ kind: "refused", message: t.quick.tooManyImages(MAX_IMAGES) });
+    // As many as this device is set to take (settings).
+    const most = quickLimit("images");
+    if (!body || imageUrls(body).length + preparing.current.size >= most) {
+      say({ kind: "refused", message: t.quick.tooManyImages(most) });
       return Promise.reject(new Error("too many images"));
     }
     const key = uuidv7();

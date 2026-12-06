@@ -43,6 +43,7 @@ import { type Unsent, anyUnsent, unsentOnDevice } from "@/lib/sync/unsent";
 import { formatBytes } from "@/lib/bytes";
 import { resetLocalData } from "@/lib/db";
 import { DesktopHotkeys } from "@/components/settings/desktop-hotkeys";
+import { QuickLimits } from "@/components/settings/quick-limits";
 import { DesktopPin } from "@/components/settings/desktop-pin";
 import { StylePicker } from "@/components/settings/style-picker";
 import { ViewLink } from "@/components/shell/view-link";
@@ -205,6 +206,16 @@ export default function SettingsView() {
             <Separator />
           </>
         ) : null}
+
+        <Section
+          id="quick-limits"
+          title="即席メモ"
+          description="1 つの即席メモに入れられる画像の数と、一度に開いておけるタブの数（Todo を除く）です。画像を多くすると、即席メモの窓が重くなることがあります。減らしても、いま開いているタブや入っている画像はそのままです。この端末だけの設定です。"
+        >
+          <QuickLimits />
+        </Section>
+
+        <Separator />
 
         <Section
           title="フォルダのメモ"
