@@ -294,6 +294,91 @@ export function appendQuickBody(from: Y.Doc, into: Y.Doc): void {
   });
 }
 
+/**
+ * Whether every image a body shows is in place: each with a reference of
+ * its own, none still the draft's (see quickImageRef) or still being made
+ * ready (no url yet). One that is not would be lost on the way into
+ * another body (copyQuickBody leaves the draft's out).
+ */
+export function imagesInPlace(doc: Y.Doc): boolean {
+  return imageBlocks(bodyFragment(doc)).every((image) => {
+    const url = image.getAttribute("url");
+    return typeof url === "string" && url !== "" && quickImageKey(url) === null;
+  });
+}
+
+/** How many image blocks a body has, however far in, whatever their url. */
+export function imageCount(doc: Y.Doc): number {
+  return imageBlocks(bodyFragment(doc)).length;
+}
+
+const isGroup = (node: unknown): node is Y.XmlElement =>
+  node instanceof Y.XmlElement && node.nodeName === "blockGroup";
+
+/**
+ * Adds other quick notes' bodies to one's, as tabs are put together
+ * (lib/quick/merge): each as {@link appendQuickBody} writes it, in the
+ * order given, one blank line between them, and one before them where
+ * the body has something written. They go after what is written, before
+ * the blank lines it ends in (an editor's body always ends in one), so
+ * those stay at the end. All in one change. The ids of the blocks added
+ * (the blank lines put in with them included), to take them out again.
+ */
+export function appendQuickBodies(froms: readonly Y.Doc[], into: Y.Doc): string[] {
+  const scratch = new Y.Doc();
+  let any = false;
+  for (const from of froms) {
+    const part = new Y.Doc();
+    appendQuickBody(from, part);
+    if ((bodyFragment(part).toArray().find(isGroup)?.length ?? 0) === 0) continue;
+    if (any) appendBlocks(scratch, [{ kind: "line", text: "" }]);
+    appendQuickBody(part, scratch);
+    any = true;
+  }
+  const made = bodyFragment(scratch).toArray().find(isGroup)?.toArray() ?? [];
+  if (made.length === 0) return [];
+  const gap = new Y.Doc();
+  appendBlocks(gap, [{ kind: "line", text: "" }]);
+  const blankLine = bodyFragment(gap).toArray().find(isGroup)!.get(0) as Y.XmlElement;
+
+  const renumber = (node: Y.XmlElement) => {
+    if (node.nodeName === "blockContainer") node.setAttribute("id", uuidv4());
+    for (const child of node.toArray()) if (child instanceof Y.XmlElement) renumber(child);
+  };
+  let added: Y.XmlElement[] = [];
+  into.transact(() => {
+    const target = bodyFragment(into);
+    let group = target.toArray().find(isGroup);
+    if (!group) {
+      group = new Y.XmlElement("blockGroup");
+      target.insert(target.length, [group]);
+    }
+    let at = group.length;
+    while (at > 0) {
+      const last = group.get(at - 1);
+      if (!(last instanceof Y.XmlElement) || !blank(last)) break;
+      at -= 1;
+    }
+    added = [...(at > 0 ? [blankLine] : []), ...made].map((node) => (node as Y.XmlElement).clone());
+    group.insert(at, added);
+    for (const node of added) renumber(node);
+  });
+  return added.map((node) => String(node.getAttribute("id")));
+}
+
+/** Takes the blocks of these ids out of a body, where they are still at its top level: what {@link appendQuickBodies} added. */
+export function removeBlocks(doc: Y.Doc, ids: readonly string[]): void {
+  const wanted = new Set(ids);
+  doc.transact(() => {
+    const group = bodyFragment(doc).toArray().find(isGroup);
+    if (!group) return;
+    for (let at = group.length - 1; at >= 0; at -= 1) {
+      const node = group.get(at);
+      if (node instanceof Y.XmlElement && wanted.has(String(node.getAttribute("id")))) group.delete(at, 1);
+    }
+  });
+}
+
 /** Adds a paragraph for each line at the end of a note's body (see {@link appendBlocks}). */
 export function appendParagraphs(doc: Y.Doc, lines: string[]): void {
   appendBlocks(

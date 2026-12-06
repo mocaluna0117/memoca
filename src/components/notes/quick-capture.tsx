@@ -80,6 +80,7 @@ import {
   useQuickTabs,
 } from "@/lib/quick/draft";
 import { quickLimit } from "@/lib/quick/limits";
+import { mergeTabs, undoMerge } from "@/lib/quick/merge";
 import { makeTabNote, onSavedChange, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { LockedTabQuestion, useTabQuestion } from "@/components/notes/locked-tab-question";
 import { rememberWrittenHere } from "@/lib/quick/written-here";
@@ -94,6 +95,7 @@ import {
   holds,
   tabName,
 } from "@/components/notes/quick-tabs";
+import { MergeTabsDialog } from "@/components/notes/quick-merge";
 import {
   quickFolderOf,
   quickPickable,
@@ -353,6 +355,8 @@ function Tabbed({
   const [typed, setTyped] = useState<QuickTab | null>(null);
   // The tab asked about before it is closed.
   const [closing, setClosing] = useState<string | null>(null);
+  // タブをまとめる, open.
+  const [mergeOpen, setMergeOpen] = useState(false);
 
   // The tab asked for, shown at once: the tabs as kept (live, read again
   // once the change is stored) catch up a moment later. Waiting for them
@@ -505,6 +509,46 @@ function Tabbed({
     });
   };
 
+  /**
+   * The tabs chosen (in the strip's order) put into the one shown, and
+   * closed (lib/quick/merge), with 元に戻す; or, one not ready, said which
+   * and why, nothing changed.
+   */
+  const merge = async (ids: string[]) => {
+    if (!active) return;
+    const into = active;
+    capture.current?.tellNow();
+    let result: Awaited<ReturnType<typeof mergeTabs>>;
+    try {
+      result = await mergeTabs(userKey, into, ids, syncEngine);
+    } catch {
+      setMergeOpen(false);
+      toast.error(t.quick.mergeFailed);
+      return;
+    }
+    if (result.kind === "merged") {
+      const { merged } = result;
+      moving();
+      setMergeOpen(false);
+      toast(t.quick.merged(merged.tabs.length), {
+        duration: 10_000,
+        action: {
+          label: t.quick.undo,
+          onClick: () =>
+            void undoMerge(userKey, merged)
+              .then(() => moving())
+              .catch(() => toast.error(t.quick.mergeUndoFailed)),
+        },
+      });
+    } else if (result.kind === "refused") {
+      const tab = tabs.find((each) => each.id === result.tabId);
+      toast.error(t.quick.mergeRefused(tab ? tabName(tab) : t.quick.newTab, t.quick.mergeWhy[result.why]));
+    } else {
+      setMergeOpen(false);
+      toast.error(t.quick.mergeIntoLocked);
+    }
+  };
+
   if (!ready || !live || !active) return null;
   const asked = closing ? tabs.find((tab) => tab.id === closing) : undefined;
   const strip = (
@@ -515,8 +559,10 @@ function Tabbed({
       onOpen={open}
       onClose={(id) => void close(id)}
       onOpenTodo={openTodo}
+      onMerge={() => setMergeOpen(true)}
     />
   );
+  const shownTab = tabs.find((tab) => tab.id === active);
   return (
     <>
       {active === TODO_TAB_ID ? (
@@ -531,7 +577,7 @@ function Tabbed({
           allowance={allowance}
           shared={share?.tab === active ? share.text : ""}
           initialStatus={notice}
-          escapeEnabled={closing === null && !picking}
+          escapeEnabled={closing === null && !picking && !mergeOpen}
           onText={(text, images, changed) => {
             setTyped({ id: active, text, images, unsaved: changed });
             // Written in here: this device's tab, not to go as it is emptied
@@ -544,6 +590,16 @@ function Tabbed({
           strip={strip}
         />
       )}
+      {shownTab && active !== TODO_TAB_ID ? (
+        <MergeTabsDialog
+          open={mergeOpen}
+          into={shownTab}
+          others={tabs.filter((tab) => !tab.todo && tab.id !== active)}
+          engine={syncEngine}
+          onCancel={() => setMergeOpen(false)}
+          onMerge={merge}
+        />
+      ) : null}
       <CloseTabDialog
         name={asked ? tabName(asked) : ""}
         open={asked !== undefined}

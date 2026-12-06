@@ -56,6 +56,9 @@ const h = vi.hoisted(() => ({
   doc: null as unknown as import("yjs").Doc,
   /** How many image blocks a paste has made, for each its own id. */
   made: 0,
+  mergeTabs: vi.fn(),
+  undoMerge: vi.fn(),
+  toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() }),
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: h.replace, push: h.push }),
@@ -218,6 +221,13 @@ vi.mock("@/lib/sync/docs", () => ({
   warmDoc: () => {},
 }));
 vi.mock("@/lib/build", () => ({ newBuildOut: h.newBuild }));
+vi.mock("@/lib/quick/merge", () => ({
+  mergeTabs: h.mergeTabs,
+  undoMerge: h.undoMerge,
+  cannotMerge: async () => null,
+  cannotMergeInto: async () => null,
+}));
+vi.mock("sonner", async (original) => ({ ...(await original<typeof import("sonner")>()), toast: h.toast }));
 vi.mock("@/lib/quick/shell", async (original) => ({
   ...(await original<typeof import("@/lib/quick/shell")>()),
   closeQuickWindow: h.closed,
@@ -1512,6 +1522,77 @@ describe("the quick note's tabs, told what is typed", () => {
     );
     await settle();
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("二つ目");
+  });
+});
+
+describe("the quick note's tabs put together", () => {
+  const mergeButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="タブをまとめる"]');
+  const newTab = () => host.querySelector<HTMLButtonElement>('button[aria-label="新しいタブ"]')!;
+  const boxes = () => Array.from(document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="checkbox"]'));
+  /** A button of the dialog, which is put outside the quick note (a portal). */
+  const inDialog = (name: string) =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
+      (found) => found.textContent === name,
+    )!;
+
+  test("asked from the strip with two tabs or more: those chosen go into the one shown, with 元に戻す", async () => {
+    await render();
+    await type("一つ目");
+    expect(mergeButton()).toBeNull();
+    const first = (await loadTabs(ME)).active;
+    await act(async () => newTab().click());
+    await settle();
+    await type("二つ目");
+    const second = (await loadTabs(ME)).active;
+    const merged = { into: second, tabs: [{ id: first, at: 0 }], added: ["a"] };
+    h.mergeTabs.mockResolvedValue({ kind: "merged", merged });
+
+    await act(async () => mergeButton()!.click());
+    await settle();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("このタブにまとめる");
+    // The others, none chosen: まとめる not to be pressed until one is.
+    expect(boxes()).toHaveLength(1);
+    expect(boxes()[0]!.checked).toBe(false);
+    expect(inDialog("まとめる（0）").disabled).toBe(true);
+    await act(async () => boxes()[0]!.click());
+    await act(async () => inDialog("まとめる（1）").click());
+    await settle();
+
+    expect(h.mergeTabs).toHaveBeenCalledWith(ME, second, [first], expect.any(Function));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(h.toast).toHaveBeenCalledWith("1 個のタブをまとめました", expect.objectContaining({ duration: 10_000 }));
+    const { action } = h.toast.mock.calls.at(-1)![1] as { action: { onClick: () => void } };
+    h.undoMerge.mockResolvedValue(undefined);
+    await act(async () => action.onClick());
+    expect(h.undoMerge).toHaveBeenCalledWith(ME, merged);
+  });
+
+  test("a tab not ready as it is pressed: said which and why, the dialog left open", async () => {
+    await render();
+    await type("一つ目");
+    await act(async () => newTab().click());
+    await settle();
+    const first = (await loadTabs(ME)).ids[0]!;
+    h.mergeTabs.mockResolvedValue({ kind: "refused", tabId: first, why: "writing" });
+    await act(async () => mergeButton()!.click());
+    await settle();
+    await act(async () => boxes()[0]!.click());
+    await act(async () => inDialog("まとめる（1）").click());
+    await settle();
+    expect(h.toast.error).toHaveBeenCalledWith("「一つ目」は書いたばかりです（少し待つと選べます）。何も変えていません。");
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  test("not with the Todo shown", async () => {
+    await render();
+    await type("一つ目");
+    await act(async () => newTab().click());
+    await settle();
+    await type("二つ目");
+    expect(mergeButton()).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Todo を開く"]')!.click());
+    await settle();
+    expect(mergeButton()).toBeNull();
   });
 });
 

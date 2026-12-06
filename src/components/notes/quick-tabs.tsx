@@ -1,6 +1,6 @@
 "use client";
 
-import { ListChecks, Plus, X } from "lucide-react";
+import { ListChecks, Merge, Plus, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 import {
   AlertDialog,
@@ -50,6 +50,7 @@ export function QuickTabs({
   onOpen,
   onClose,
   onOpenTodo,
+  onMerge,
 }: {
   tabs: QuickTab[];
   active: string;
@@ -58,7 +59,10 @@ export function QuickTabs({
   onClose: (id: string) => void;
   /** The Todo's tab opened, or shown if it is open. */
   onOpenTodo: () => void;
+  /** Other tabs put into the one shown (タブをまとめる): there while there are two besides the Todo's, one of them shown. */
+  onMerge?: () => void;
 }) {
+  const mergeable = tabs.filter((tab) => !tab.todo).length >= 2 && !tabs.some((tab) => tab.todo && tab.id === active);
   const strip = useRef<HTMLDivElement>(null);
   // A mouse's wheel turned over the tabs, more than fit, scrolls them
   // sideways: only a trackpad (or Shift and the wheel) could, and with a
@@ -173,6 +177,19 @@ export function QuickTabs({
           <Plus className="size-4" aria-hidden />
         </Button>
       </Tip>
+      {onMerge && mergeable ? (
+        <Tip label={t.quick.mergeTabs}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="mb-0.5 size-7 shrink-0"
+            aria-label={t.quick.mergeTabs}
+            onClick={onMerge}
+          >
+            <Merge className="size-4" aria-hidden />
+          </Button>
+        </Tip>
+      ) : null}
       <Tip label={t.quick.openTodo}>
         <Button
           variant="ghost"

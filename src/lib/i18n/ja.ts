@@ -145,6 +145,27 @@ export const ja = {
     nothingToMove: "Todo に移す行がありません",
     moveFailed: "Todo に移せませんでした。もう一度お試しください。",
     undo: "元に戻す",
+    mergeTabs: "タブをまとめる",
+    mergeTitle: "このタブにまとめる",
+    mergeBody: (name: string) =>
+      `選んだタブの中身を、「${[...name].length > 30 ? `${[...name].slice(0, 30).join("")}…` : name}」の最後に、タブの並び順で足します。選んだタブは閉じます。`,
+    mergeConfirm: (count: number) => `まとめる（${count}）`,
+    mergeCancel: "やめる",
+    mergeNone: "まとめられるタブがありません。",
+    mergeIntoLocked: "このタブは保存先のメモがロックされているため、ほかのタブをまとめられません。",
+    mergeWhy: {
+      locked: "保存先のメモがロックされています",
+      incomplete: "まだ全部を読み込めていません",
+      writing: "書いたばかりです（少し待つと選べます）",
+      uploading: "画像を送っている途中です",
+    },
+    mergeOverImages: (count: number, most: number) =>
+      `まとめると画像が ${count} 枚になり、上限の ${most} 枚を超えます。超えた分もそのまま残りますが、新しい画像は入れられなくなります。`,
+    merged: (count: number) => `${count} 個のタブをまとめました`,
+    mergeRefused: (name: string, why: string) => `「${name}」は${why}。何も変えていません。`,
+    // Not 何も変えていません: stopped after it was written, it may have.
+    mergeFailed: "まとめる途中で止まりました。このタブと、選んだタブの中身を確かめてください。",
+    mergeUndoFailed: "元に戻せませんでした。",
     imagesOnly: "即席メモに入れられるのは、文字と画像だけです。",
     tooManyImages: (max: number) => `画像は、1 つの即席メモに ${max} 枚までです。`,
   },
