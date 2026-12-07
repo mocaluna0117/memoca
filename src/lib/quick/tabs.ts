@@ -2,7 +2,9 @@
 
 import * as Y from "yjs";
 import type { SavedAs } from "@/lib/quick/draft";
+import { db } from "@/lib/db";
 import { createNote } from "@/lib/sync/mutations";
+import type { StatusStore } from "@/lib/sync/status-store";
 
 /**
  * A quick note's tab, as the account's: a note of its own (its id the
@@ -18,6 +20,38 @@ const SAVED = "quickSaved";
 /** Makes a tab's note: at the top level, with no title, a quick note's. */
 export async function makeTabNote(noteId: string): Promise<void> {
   await createNote({ folderId: null, topLevel: true, title: "", kind: "quick", noteId });
+}
+
+/** How long a tab with no note waits, on a device not caught up yet, for the account's tabs to come in. */
+const WAIT_FOR_TABS_MS = 4_000;
+
+/**
+ * Waits, for a tab with no note, until this device has caught up with the
+ * server (online, for a moment at most), before its note is made: a device
+ * new to the account shows a tab of its own at first, which is let go of as
+ * the account's tabs come in (lib/quick/draft), and is made no note. Whether
+ * the tab is still shown (`gone` not) and has no note yet.
+ */
+export async function waitForTabs(
+  noteId: string,
+  status: StatusStore,
+  gone: () => boolean,
+): Promise<boolean> {
+  const synced = () => {
+    const now = status.get();
+    return now.lastSyncAt !== null && !now.catchingUp;
+  };
+  const until = Date.now() + WAIT_FOR_TABS_MS;
+  while (
+    !(await db().notes.get(noteId)) &&
+    navigator.onLine !== false &&
+    !synced() &&
+    Date.now() < until &&
+    !gone()
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return !gone() && !(await db().notes.get(noteId));
 }
 
 /** What a tab was last saved as, if it has been: saved again, that note is written over. */

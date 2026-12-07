@@ -67,7 +67,7 @@ vi.mock("@/components/providers/sync-provider", () => ({
   useSync: () => ({ me: h.me }),
   useStorageUsage: () => h.me,
   // For moving lines into the Todo (lib/quick/todo-move).
-  useSyncStatusStore: () => ({ get: () => ({ lastSyncAt: null, catchingUp: false }) }),
+  useSyncStatusStore: () => ({ get: () => ({ lastSyncAt: 1, catchingUp: false }) }),
   useSyncEngine: () => () => null,
 }));
 vi.mock("@/lib/sync/mutations", () => ({ createNote: h.createNote, moveNote: h.move, setNoteTrashed: h.trash }));

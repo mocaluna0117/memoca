@@ -83,7 +83,7 @@ import { quickLimit } from "@/lib/quick/limits";
 import { mergeTabs } from "@/lib/quick/merge";
 import { keepMarkWith } from "@/lib/quick/closed";
 import { holdTab } from "@/lib/quick/rescue-stash";
-import { makeTabNote, onSavedChange, readSaved, writeSaved } from "@/lib/quick/tabs";
+import { makeTabNote, onSavedChange, readSaved, waitForTabs, writeSaved } from "@/lib/quick/tabs";
 import { LockedTabQuestion, useTabQuestion } from "@/components/notes/locked-tab-question";
 import { rememberWrittenHere } from "@/lib/quick/written-here";
 import { wholeBody } from "@/lib/quick/todo";
@@ -855,7 +855,12 @@ function Capture({
     let held: Y.Doc | null = null;
     void (async () => {
       const row = await db().notes.get(noteId);
-      if (!row) await makeTabNote(noteId);
+      if (!row) {
+        // Made once this device has caught up: on one new to the account, the
+        // account's tabs come in and this one goes, never made.
+        if (await waitForTabs(noteId, syncStatus, () => !current)) await makeTabNote(noteId);
+        if (!current) return;
+      }
       // One the server has edits of (written on another device): all of them first.
       else if (row.lastUpdateSeq > 0 || row.snapshotSeq > 0) await wholeBody(noteId, syncEngine, () => !current);
       const body = await acquireDoc(noteId);
