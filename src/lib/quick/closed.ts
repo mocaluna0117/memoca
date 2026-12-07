@@ -75,8 +75,11 @@ export function digest(text: string): string {
   return `${hex(a)}${hex(b)}:${text.length}`;
 }
 
+/** What a tab's body says, and the files it shows, as digests: what the mark keeps. */
+export type TabContent = { key: string; refs: string };
+
 /** What a tab's body says, and the files it shows: what the mark keeps. */
-function contentOf(doc: Y.Doc): { key: string; refs: string } {
+export function contentOf(doc: Y.Doc): TabContent {
   return { key: digest(quickKey(doc)), refs: digest([...attachmentRefs(doc)].sort().join(" ")) };
 }
 
@@ -144,7 +147,7 @@ export async function keepMarkWith(doc: Y.Doc, tabId: string, write: () => void)
   });
 }
 
-const sameContent = (mark: ClosedMark, now: { key: string; refs: string }) =>
+export const sameContent = (mark: TabContent, now: TabContent) =>
   mark.key === now.key && mark.refs === now.refs;
 
 /**

@@ -19,6 +19,7 @@ import {
   mergeTabs as merge,
   settleMergePurges,
 } from "@/lib/quick/merge";
+import { contentOf } from "@/lib/quick/closed";
 import { ownPurges } from "@/lib/quick/rescue-stash";
 import { makeTabNote, writeSaved } from "@/lib/quick/tabs";
 import { TODO_TAB_ID } from "@/lib/quick/todo-id";
@@ -240,6 +241,11 @@ describe("quick note tabs put together", () => {
       expect(asked!.seen[id]).toEqual({ through: 0, deviceId: device });
     }
     expect(Object.keys(await ownPurges()).sort()).toEqual([first, second].sort());
+    // With what each held as it was copied: written in after, it is kept as the deletion comes back.
+    const own = await ownPurges();
+    for (const id of [first, second]) {
+      expect(own[id]!.content).toEqual(await withDetachedDoc(id, contentOf));
+    }
   });
 
   test("written in elsewhere past what was copied, or out of the trash: not deleted, and put back where it was", async () => {

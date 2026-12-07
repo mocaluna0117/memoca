@@ -12,6 +12,7 @@ import {
   imagesInPlace,
   removeBlocks,
 } from "@/lib/quick/body";
+import { type TabContent, contentOf } from "@/lib/quick/closed";
 import { closeTab, loadTabs, restoreTab, showTab } from "@/lib/quick/draft";
 import { type OwnPurge, ownPurges } from "@/lib/quick/rescue-stash";
 import { readSaved } from "@/lib/quick/tabs";
@@ -362,7 +363,13 @@ export async function mergeTabs(
   // Each copied apart, and checked, before anything is written (its images
   // again, as the copy has them); with where it had got to, to see whether
   // it changes before it is closed.
-  const copies: { id: string; copy: Y.Doc; state: Y.Snapshot; through: number }[] = [];
+  const copies: {
+    id: string;
+    copy: Y.Doc;
+    state: Y.Snapshot;
+    through: number;
+    content: TabContent;
+  }[] = [];
   for (const id of chosen) {
     const read = await withStoredDoc(id, (doc) => {
       const copy = copyOf(doc);
@@ -370,6 +377,7 @@ export async function mergeTabs(
       return {
         copy,
         state: Y.snapshot(doc),
+        content: contentOf(doc),
         inPlace: imagesInPlace(doc),
         files: attachmentRefs(doc),
       };
@@ -377,7 +385,13 @@ export async function mergeTabs(
     if (!read) return { kind: "refused", tabId: id, why: "unreadable" };
     const files = read.inPlace ? await filesUp(read.files) : "uploading";
     if (files) return { kind: "refused", tabId: id, why: files };
-    copies.push({ id, through: throughs.get(id)!, copy: read.copy, state: read.state });
+    copies.push({
+      id,
+      through: throughs.get(id)!,
+      copy: read.copy,
+      state: read.state,
+      content: read.content,
+    });
   }
   if (!(await holdsOwn(into)) && copies.every(({ copy }) => wordsOf(copy) === "")) {
     return { kind: "intoRefused", why: "empty" };
@@ -435,7 +449,7 @@ export async function mergeTabs(
   const asked: Record<string, OwnPurge> = {};
   /** Each tab closed to be deleted, as it was once closed: written in since, it is not. */
   const closedAs = new Map<string, Y.Snapshot | null>();
-  for (const { id, state, through } of copies) {
+  for (const { id, state, through, content } of copies) {
     // Changed since it was copied: left open, all of it still its own.
     if (!same(state, await stateOf(id))) {
       kept.push(id);
@@ -452,7 +466,10 @@ export async function mergeTabs(
       closed.push(id);
     } else if (!note.purged && note.deletedAt !== null) {
       closed.push(id);
-      asked[id] = { through, trashedAt: note.ts.trash, at: Date.now() };
+      // With what was copied: written in after this, in a moment not seen
+      // here, it is kept as a tab of its own as the deletion comes back
+      // (lib/quick/rescue-stash).
+      asked[id] = { through, trashedAt: note.ts.trash, at: Date.now(), content };
       closedAs.set(id, await stateOf(id));
     } else {
       kept.push(id);
@@ -474,7 +491,9 @@ export async function mergeTabs(
     // what it holds of them as tabs of their own (lib/quick/rescue-stash).
     await changeOwnPurges((own) => ({ ...own, ...asked }));
     const written =
-      Object.keys(asked).length > 0 ? await askPurge(client, asked).catch(() => [] as string[]) : [];
+      Object.keys(asked).length > 0
+        ? await askPurge(client, asked).catch(() => [] as string[])
+        : [];
     await forgetOwnPurges(written);
     written.push(...changed);
     // Written in elsewhere, or out of the trash: back among the tabs, after

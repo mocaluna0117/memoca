@@ -15,7 +15,8 @@ import "@/lib/quick/rescue";
 import { appendBlocks, appendParagraphs, imageUrls } from "@/lib/quick/body";
 import { closeTab, openTab } from "@/lib/quick/draft";
 import { QUIET_MS, settleRescues } from "@/lib/quick/rescue";
-import { type RescueStash, holdTab, rescueKey } from "@/lib/quick/rescue-stash";
+import { contentOf } from "@/lib/quick/closed";
+import { type RescueStash, holdTab, ownPurges, rescueKey } from "@/lib/quick/rescue-stash";
 import { makeTabNote, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { QUICK_TAB_PREFIX } from "@/lib/quick/todo-id";
 import { applyBatch } from "@/lib/sync/apply";
@@ -111,6 +112,14 @@ const purgeOf = (noteId: string, purgedFor?: "merge") => ({
   attachments: [],
 });
 
+/** Put into another by this device, holding what it holds now (as lib/quick/merge keeps it). */
+async function ownPurge(tabId: string): Promise<void> {
+  const content = await withDetachedDoc(tabId, contentOf);
+  await setMeta(META.quickMergePurge, {
+    [tabId]: { through: 0, trashedAt: { t: 1, d: "x" }, at: Date.now(), content },
+  });
+}
+
 /** The tabs' notes here other than these. */
 const otherTabs = async (...not: string[]) =>
   (await db().notes.where("noteId").startsWith(QUICK_TAB_PREFIX).toArray()).filter(
@@ -154,21 +163,59 @@ describe("a tab put into another elsewhere and deleted for good, as that is take
   test("closed here, nothing written in it since (its close mark alone not sent): let go of at once", async () => {
     const id = await tab(["牛乳"]);
     await closeTab(ME, id);
-    const { rescued } = await applyBatch(purgeOf(id, "merge") as never);
-    expect(rescued).toEqual([]);
+    await applyBatch(purgeOf(id, "merge") as never);
     expect(await settleRescues(later())).toEqual([]);
     expect(await otherTabs()).toHaveLength(0);
     expect(await getMeta(rescueKey(id), null)).toBeNull();
   });
 
-  test("written in here offline, then thrown away here (×): not kept, never back as a tab", async () => {
+  test("written in here offline, then thrown away here (×): kept in the trash, as it was left, never back as a tab", async () => {
     const id = await tab(["牛乳"]);
     await write(id, ["やっぱり要らない下書き"], false);
     await closeTab(ME, id);
     const { rescued } = await applyBatch(purgeOf(id, "merge") as never);
+    expect(rescued).toEqual([id]);
+    const made = await settleRescues(later());
+    expect(made).toHaveLength(1);
+    // In the trash, to be taken out of it if wanted: what was not sent is not lost.
+    const note = (await db().notes.get(made[0]!))!;
+    expect(note.deletedAt).not.toBeNull();
+    expect(await withDetachedDoc(made[0]!, extractText)).toContain("やっぱり要らない下書き");
+    expect((await otherTabs()).filter((other) => other.deletedAt === null)).toHaveLength(0);
+    expect(await getMeta(rescueKey(id), null)).toBeNull();
+  });
+
+  test("put into another here, then written in here before the deletion came back (sent or not): kept, and made a tab", async () => {
+    const id = await tab(["牛乳"]);
+    await ownPurge(id);
+    // In another window, in the moment the merge could not see: sent, even.
+    await write(id, ["まとめたあとに書いた"], true);
+    const { rescued } = await applyBatch(purgeOf(id, "merge") as never);
+    expect(rescued).toEqual([id]);
+    expect(await ownPurges()).toEqual({});
+    const made = await settleRescues(later());
+    expect(made).toHaveLength(1);
+    expect(await withDetachedDoc(made[0]!, extractText)).toContain("まとめたあとに書いた");
+    expect((await db().notes.get(made[0]!))!.deletedAt).toBeNull();
+  });
+
+  test("put into another here, nothing written in it since: let go of, its words in the tab it went into", async () => {
+    const id = await tab(["牛乳"]);
+    await ownPurge(id);
+    const { rescued } = await applyBatch(purgeOf(id, "merge") as never);
     expect(rescued).toEqual([]);
-    expect(await settleRescues(later())).toEqual([]);
+    expect(await ownPurges()).toEqual({});
     expect(await otherTabs()).toHaveLength(0);
+  });
+
+  test("put into another here by a version that kept no copy of what it held: let go of, as before", async () => {
+    const id = await tab(["牛乳"]);
+    await setMeta(META.quickMergePurge, {
+      [id]: { through: 0, trashedAt: { t: 1, d: "x" }, at: Date.now() },
+    });
+    await write(id, ["まとめたあとに書いた"], true);
+    const { rescued } = await applyBatch(purgeOf(id, "merge") as never);
+    expect(rescued).toEqual([]);
   });
 
   test("closed here, then written in here again before the deletion came: kept, and made a tab", async () => {
