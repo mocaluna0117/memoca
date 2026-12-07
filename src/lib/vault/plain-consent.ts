@@ -102,12 +102,28 @@ export async function consentToBrought(noteId: string, brought: string[]): Promi
   if (brought.length === 0) return 0;
   const carried = await getMeta<Carried>(META.plainCarried, null);
   if (!carried || Date.now() - carried.at > CARRIED_MS) return 0;
+  return consentToBroughtFrom(noteId, carried.noteId, brought);
+}
+
+/**
+ * Lets a note have copies of its own of the files brought into it from a
+ * locked note someone here chose (a template applied, say, or the note a
+ * paste was copied from): those that note owns, which its own content,
+ * only the vault can write, holds. Not one it merely shows: the server can
+ * make a note show any file. Returns how many were let.
+ */
+export async function consentToBroughtFrom(
+  noteId: string,
+  sourceId: string,
+  brought: string[],
+): Promise<number> {
+  if (brought.length === 0) return 0;
   const database = db();
-  const source = await database.notes.get(carried.noteId);
+  const source = await database.notes.get(sourceId);
   if (!source?.locked || source.purged) return 0;
   const rows = await database.attachments.bulkGet([...new Set(brought)]);
   const own = rows.flatMap((row) =>
-    row && row.noteId === carried.noteId && row.deletedAt === null ? [row.attachmentId] : [],
+    row && row.noteId === sourceId && row.deletedAt === null ? [row.attachmentId] : [],
   );
   await consentToPlainCopies(noteId, own);
   return own.length;

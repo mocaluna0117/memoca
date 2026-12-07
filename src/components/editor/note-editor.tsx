@@ -358,7 +358,7 @@ function EditorSurface({
         group: t.templates.slashGroup,
         icon: <LayoutTemplate size={18} />,
         onItemClick: () => {
-          insertTemplate(editor, template.noteId).catch((error: unknown) =>
+          insertTemplate(editor, noteId, template.noteId).catch((error: unknown) =>
             toast.error(
               error instanceof TemplateUnavailableError
                 ? t.templates.unavailable

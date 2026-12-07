@@ -67,7 +67,7 @@ describe("a template put into a note from the / menu", () => {
         [{ type: "paragraph", content: "前" }, { type: kind } as PartialBlock],
         1,
       );
-      await insertTemplate(editor as never, "t");
+      await insertTemplate(editor as never, "n", "t");
       expect(types(editor)).toEqual(["paragraph", "heading", "paragraph"]);
       unmount?.();
       unmount = null;
@@ -77,7 +77,7 @@ describe("a template put into a note from the / menu", () => {
   test("goes after a line with text in it", async () => {
     templateOf([{ type: "paragraph", content: "本文" }]);
     const editor = noteOf([{ type: "bulletListItem", content: "項目" }], 0);
-    await insertTemplate(editor as never, "t");
+    await insertTemplate(editor as never, "n", "t");
     expect(types(editor)).toEqual(["bulletListItem", "paragraph"]);
   });
 });

@@ -12,7 +12,8 @@ import {
   ensureTemplatesFolder,
   renameNote,
 } from "@/lib/sync/mutations";
-import { bodyFragment } from "@/lib/sync/ydoc";
+import { attachmentRefs, bodyFragment } from "@/lib/sync/ydoc";
+import { consentToBroughtFrom } from "@/lib/vault/plain-consent";
 import type { Note } from "@/lib/types";
 
 /**
@@ -99,6 +100,18 @@ async function bodyCopy(noteId: string): Promise<(Y.XmlElement | Y.XmlText)[]> {
   );
 }
 
+/**
+ * A locked template's own files, brought into a note by someone here
+ * choosing it: the note may have copies of its own of them, as of a paste
+ * from it (lib/vault/plain-consent).
+ */
+async function letTemplateFiles(noteId: string, templateId: string): Promise<void> {
+  const template = await db().notes.get(templateId);
+  if (!template?.locked) return;
+  const refs = await withStoredDoc(templateId, attachmentRefs).catch(() => [] as string[]);
+  await consentToBroughtFrom(noteId, templateId, refs);
+}
+
 /** A template not on this device yet, its body still to arrive. */
 export class TemplateUnavailableError extends Error {
   constructor() {
@@ -118,6 +131,7 @@ export async function fillFromTemplate(noteId: string, templateId: string): Prom
   const body = await bodyCopy(templateId);
   if (body.length === 0 && template.preview) throw new TemplateUnavailableError();
   if (template.title) await renameNote(noteId, template.title);
+  await letTemplateFiles(noteId, templateId);
   if (body.length > 0) await writeBody(noteId, (fragment) => fragment.insert(0, body));
 }
 
@@ -165,6 +179,7 @@ export async function applyTemplate(
   if (blocks.length === 0 && template.preview) throw new TemplateUnavailableError();
   if (withTitle && template.title) await renameNote(noteId, template.title);
   if (blocks.length === 0) return;
+  await letTemplateFiles(noteId, templateId);
   await writeBody(noteId, (fragment) => {
     let group = fragment.get(0);
     if (!(group instanceof Y.XmlElement)) {
@@ -215,6 +230,7 @@ function withoutIds(block: Block<B, I, S>): PartialBlock<B, I, S> {
  */
 export async function insertTemplate(
   editor: BlockNoteEditor<B, I, S>,
+  noteId: string,
   templateId: string,
 ): Promise<void> {
   const template = await db().notes.get(templateId);
@@ -225,6 +241,7 @@ export async function insertTemplate(
     if (template?.preview) throw new TemplateUnavailableError();
     return;
   }
+  await letTemplateFiles(noteId, templateId);
   const { block } = editor.getTextCursorPosition();
   const empty =
     Array.isArray(block.content) && block.content.length === 0 && block.children.length === 0;
