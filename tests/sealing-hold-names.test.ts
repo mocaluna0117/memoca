@@ -8,6 +8,7 @@ import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { flushUploads, stageUpload } from "@/lib/media/attachments";
 import { acquireDoc, flushDoc, releaseDoc } from "@/lib/sync/docs";
+import { applyBatch } from "@/lib/sync/apply";
 import { SyncEngine } from "@/lib/sync/engine";
 import { createNote, renameNote } from "@/lib/sync/mutations";
 import { enqueue } from "@/lib/sync/outbox";
@@ -190,6 +191,64 @@ test("a first line queued in plain for a note locked since is not sent, the rest
   expect(pushed).toHaveLength(1);
   expect(pushed[0]).toMatchObject({ kind: "note", noteId, pin: { pinned: true } });
   expect(await db().outbox.count()).toBe(0);
+});
+
+test("a first line typed just before another device's lock comes in is not sent in plain after it", async () => {
+  const noteId = await noteWith("メモ");
+  const pushed: Record<string, unknown>[] = [];
+  const server = fakeConvex({
+    "attachments:urls": () => ({}),
+    "notes:getBodies": () => ({ truncated: false, bodies: [] }),
+    "sync:push": (args) => {
+      const ops = args.ops as { opId: string }[];
+      pushed.push(...ops);
+      return {
+        serverTime: Date.now(),
+        activePeers: 0,
+        shouldCompact: [],
+        results: ops.map((op) => ({ opId: op.opId, status: "ok" })),
+      };
+    },
+  });
+  const engine = engineOn(server.client);
+  (engine as unknown as { leader: boolean }).leader = true;
+  const note = (await db().notes.get(noteId))!;
+  // Typed here: its first line queued in plain.
+  await enqueue({
+    kind: "note",
+    entityId: noteId,
+    payload: { kind: "note", noteId, preview: { value: "秘密の一行", ts: note.ts.preview } },
+  });
+  // Then the other device's lock comes in, before the queue goes.
+  const epoch = note.keyEpoch + 1;
+  const { wrapped } = await vault.createNoteKey(noteId, epoch);
+  const later = { t: note.ts.lock.t + 10, d: "other" };
+  await applyBatch({
+    headSeq: 50,
+    cursor: 50,
+    complete: true,
+    serverTime: Date.now(),
+    folders: [],
+    notes: [
+      {
+        ...note,
+        locked: true,
+        keyEpoch: epoch,
+        wrappedKey: wrapped,
+        lockOrigin: "manual",
+        title: null,
+        preview: null,
+        ts: { ...note.ts, lock: later, title: later, preview: later },
+        seq: 50,
+      },
+    ],
+    updates: [],
+    snapshots: [],
+    attachments: [],
+  } as never);
+  expect((await db().notes.get(noteId))!.locked).toBe(true);
+  await (engine as unknown as { drain(): Promise<void> }).drain();
+  expect(JSON.stringify(pushed)).not.toContain("秘密");
 });
 
 /** The note's key made by the next lock, kept as it is made. */
