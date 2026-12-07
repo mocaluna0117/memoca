@@ -105,6 +105,12 @@ export const META = {
    * deleted so meanwhile waits for it to be put in (lib/quick/rescue-stash).
    */
   quickRescueHold: "quickRescueHold",
+  /**
+   * Quick note tabs deleted for good, as that was taken in here, and when:
+   * one made a moment ago, with no note yet, is not shown as one still to
+   * be made (lib/quick/draft goneTabs). Only for as long as a tab may be so.
+   */
+  quickTabsPurged: "quickTabsPurged",
   /** Images written again as WebP whose replacement the server has yet to hear of. */
   replacedToTell: "replacedToTell",
   /** Images that, written again as WebP, came to no less (or are animated): not offered again. */

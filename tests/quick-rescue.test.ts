@@ -161,6 +161,17 @@ describe("a tab put into another elsewhere and deleted for good, as that is take
     expect(await getMeta(rescueKey(id), null)).toBeNull();
   });
 
+  test("its edits still queued (set aside by an older version, held back by the server): go, kept in what was kept", async () => {
+    const id = await tab(["牛乳"]);
+    await write(id, ["古い版で書いた"], false);
+    await db().outbox.toCollection().modify({ stuck: 1, lastError: "tooLarge" });
+    expect(await db().outbox.count()).toBeGreaterThan(0);
+    await applyBatch(purgeOf(id, "merge") as never);
+    expect(await db().outbox.count()).toBe(0);
+    const [made] = await settleRescues(later());
+    expect(await withDetachedDoc(made!, extractText)).toContain("古い版で書いた");
+  });
+
   test("deleted for good otherwise (not put into another): goes, as before", async () => {
     const id = await tab(["牛乳"]);
     await write(id, ["オフラインで書いた"], false);
@@ -298,6 +309,81 @@ describe("what else a tab deleted so held here", () => {
     const waiting = await db().pendingUploads.toArray();
     expect(waiting.map((item) => item.noteId)).toEqual([made]);
     expect(await withDetachedDoc(made!, imageUrls)).toEqual([refFor(waiting[0]!.attachmentId)]);
+  });
+
+  /**
+   * As the rescue makes its new tab (claimed, not yet closed): `meanwhile`
+   * done by another window, once.
+   */
+  function whileMaking(id: string, meanwhile: () => Promise<void>) {
+    const notes = db().notes;
+    const get = notes.get.bind(notes);
+    let done = false;
+    return vi.spyOn(notes, "get").mockImplementation((async (key: string) => {
+      if (!done && typeof key === "string" && key.startsWith(QUICK_TAB_PREFIX) && key !== id) {
+        done = true;
+        await meanwhile();
+      }
+      return get(key);
+    }) as never);
+  }
+
+  test("an image put in by another window as the new tab is being made: in it, going up as its own", async () => {
+    const id = await tab(["牛乳"]);
+    await write(id, ["オフラインで書いた"], false);
+    const open = await acquireDoc(id);
+    try {
+      await applyBatch(purgeOf(id, "merge") as never);
+      const spy = whileMaking(id, async () => {
+        const ref = await stageUpload({
+          noteId: id,
+          file: new File([], "写真.webp", { type: "image/webp" }),
+          prepared: {
+            blob: new Blob([new Uint8Array(10)]),
+            mime: "image/webp",
+            width: 1,
+            height: 1,
+          },
+        });
+        appendBlocks(open, [{ kind: "image", url: ref, name: "写真.webp" }]);
+        await flushDoc(id);
+      });
+      const [made] = await settleRescues(later());
+      spy.mockRestore();
+      const waiting = await db().pendingUploads.toArray();
+      expect(waiting.map((item) => item.noteId)).toEqual([made]);
+      expect(await withDetachedDoc(made!, imageUrls)).toEqual([refFor(waiting[0]!.attachmentId)]);
+    } finally {
+      await releaseDoc(id);
+    }
+  });
+
+  test("an image begun in another window as the new tab is being made: waited for", async () => {
+    const id = await tab(["牛乳"]);
+    await write(id, ["オフラインで書いた"], false);
+    await applyBatch(purgeOf(id, "merge") as never);
+    let release: (() => Promise<void>) | undefined;
+    const spy = whileMaking(id, async () => {
+      release = await holdTab(id);
+    });
+    expect(await settleRescues(later())).toEqual([]);
+    spy.mockRestore();
+    // Let go of: made once nothing is written for a moment.
+    await release!();
+    expect(await settleRescues()).toEqual([]);
+    expect(await settleRescues(later())).toHaveLength(1);
+    expect(await otherTabs(id)).toHaveLength(1);
+  });
+
+  test("the deletion taken in again: what was kept stays as it is", async () => {
+    const id = await tab(["牛乳"]);
+    await write(id, ["オフラインで書いた"], false);
+    await applyBatch(purgeOf(id, "merge") as never);
+    const key = rescueKey(id);
+    const kept = (await getMeta<RescueStash | null>(key, null))!;
+    await setMeta(key, { ...kept, tabId: "quick-tab-made" });
+    await applyBatch(purgeOf(id, "merge") as never);
+    expect((await getMeta<RescueStash | null>(key, null))!.tabId).toBe("quick-tab-made");
   });
 
   test("held by a window that went away long ago: not waited for", async () => {

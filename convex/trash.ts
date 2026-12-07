@@ -72,8 +72,9 @@ async function purgeNote(
       // A quick note tab put into another: a device that pasted it there
       // and had not sent that yet makes a tab of what it wrote, showing
       // the file (src/lib/quick/rescue). Kept for it, as a file just
-      // unused is: the sweep deletes it if nothing shows it by then.
-      await ctx.db.patch(row._id, { unreferencedAt: now });
+      // unused is (one unused already, from when it was): the sweep
+      // deletes it if nothing shows it by then.
+      await ctx.db.patch(row._id, { unreferencedAt: row.unreferencedAt ?? now });
       continue;
     }
     if (live && !(await othersReported())) {

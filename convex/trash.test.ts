@@ -328,7 +328,7 @@ describe("purging a note whose words went into another (a quick note tab put int
       expect(aware.complete).toBe(true);
     });
 
-    test("an edit or a file it sends to the tab is thrown on (kept), not refused", async () => {
+    test("an edit it sends to the tab is refused as too large (set aside, kept); a file, thrown on (kept)", async () => {
       const t = setup();
       const as = await signedIn(t);
       const { storageId } = await mergedAway(t, as);
@@ -339,18 +339,29 @@ describe("purging a note whose words went into another (a quick note tab put int
         storageId,
       };
 
-      await expect(
-        as.mutation(api.sync.push, { deviceId: "device-2", ops: [update("late", "n1")] }),
-      ).rejects.toThrow(/UPDATE_APP/);
+      const edit = await as.mutation(api.sync.push, {
+        deviceId: "device-2",
+        ops: [update("late", "n1"), update("other", "n2")],
+      });
+      expect(edit.results.map((r) => (r.status === "rejected" ? r.reason : r.status))).toEqual([
+        "tooLarge",
+        "ok",
+      ]);
       await expect(
         as.mutation(api.sync.push, { deviceId: "device-2", ops: [commit] }),
       ).rejects.toThrow(/UPDATE_APP/);
-      // Nothing else of its is held up: its edits to other notes go through.
-      const other = await as.mutation(api.sync.push, {
-        deviceId: "device-2",
-        ops: [update("other", "n2")],
-      });
-      expect(other.results[0]!.status).toBe("ok");
+      const reserve = {
+        attachmentId: "pasted-later",
+        noteId: "n1",
+        bytes: 10,
+        mime: "image/webp",
+        name: "photo.webp",
+        width: 1,
+        height: 1,
+        locked: false,
+        category: "image" as const,
+      };
+      await expect(as.mutation(api.attachments.reserve, reserve)).rejects.toThrow(/UPDATE_APP/);
 
       const aware = await as.mutation(api.sync.push, {
         deviceId: "device-2",
@@ -361,6 +372,25 @@ describe("purging a note whose words went into another (a quick note tab put int
         "purged",
         "unknownAttachment",
       ]);
+      expect(
+        await as.mutation(api.attachments.reserve, { ...reserve, mergeAware: true }),
+      ).toMatchObject({ status: "rejected", reason: "unknownNote" });
+    });
+
+    test("paged from the start a row at a time: held at the same place, nothing past it", async () => {
+      const t = setup();
+      const as = await signedIn(t);
+      const { tomb } = await mergedAway(t, as);
+      let since = 0;
+      const seen: string[] = [];
+      for (let round = 0; round < 50; round += 1) {
+        const page = (await as.query(api.sync.pull, { since, limit: 1, deviceId: "device-2" }))!;
+        seen.push(...page.notes.map((n) => `${n.noteId}@${n.seq}`));
+        if (page.complete && page.cursor === since) break;
+        since = page.cursor;
+      }
+      expect(since).toBe(tomb.seq - 1);
+      expect(seen.every((s) => Number(s.split("@")[1]) < tomb.seq)).toBe(true);
     });
 
     test("a tab deleted for good otherwise (emptied from the trash): as before", async () => {

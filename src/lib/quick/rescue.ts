@@ -31,7 +31,8 @@ import { attachmentRefs, extractText } from "@/lib/sync/ydoc";
  * Begun once nothing has been written in it for a moment (see
  * {@link QUIET_MS}), and no window is making an image ready for it: what
  * an editor in another window stores after the deletion, or an image put
- * in then, is added to what was kept (lib/quick/rescue-stash).
+ * in then, is added to what was kept (lib/quick/rescue-stash), until it is
+ * closed to that, as its files are read to be staged again.
  *
  * Done a step at a time, each step kept in the stash as it is done (the
  * new tab's id, each file's new id, then each file staged again under it),
@@ -86,6 +87,28 @@ async function change(
       await database.meta.delete(rescueKey(noteId));
     }
     return true;
+  });
+}
+
+/**
+ * Closes a kept tab this window holds (`token`) to what is written in it
+ * from now on, as it is stored then: all that was is in what this
+ * returns. Not while a window makes an image ready for it ("held"), let
+ * go of then, to be taken up once it is put in; null if this window no
+ * longer holds it.
+ */
+async function close(noteId: string, token: string): Promise<RescueStash | "held" | null> {
+  const database = db();
+  return database.transaction("rw", database.meta, async () => {
+    const stored = (await database.meta.get(rescueKey(noteId)))?.value as RescueStash | undefined;
+    if (!stored || stored.claim?.token !== token) return null;
+    if (await heldNow(noteId)) {
+      await database.meta.put({ key: rescueKey(noteId), value: { ...stored, claim: undefined } });
+      return "held";
+    }
+    const closed: RescueStash = { ...stored, closed: true, claim: { token, at: Date.now() } };
+    await database.meta.put({ key: rescueKey(noteId), value: closed });
+    return closed;
   });
 }
 
@@ -151,6 +174,15 @@ async function rescue(first: RescueStash, token: string): Promise<string | null>
   if (!stash.tabId) await keep(() => ({ tabId }));
   if (!(await db().notes.get(tabId))) await makeTabNote(tabId);
 
+  // Closed before its files are read: an image put in it is staged first
+  // and then written in, so each one written in it is among them.
+  if (!stash.closed) {
+    const closed = await close(stash.noteId, token);
+    if (closed === null) throw new Error("let go of");
+    if (closed === "held") return null;
+    stash = closed;
+  }
+
   // Its files not sent, each staged again as the new tab's under an id
   // kept first: taken up again, staged under the same one, if it was not
   // yet. Each copied in memory first (a file read from the device and
@@ -176,11 +208,10 @@ async function rescue(first: RescueStash, token: string): Promise<string | null>
 
   // Its body, with its files' new references, written once: so marked,
   // not told by what the tab holds (written in meanwhile, it would not be).
-  // Closed first, as it is stored then: nothing written in it after is
-  // taken, and all that was is in it. Stopped between the two, it is
-  // written twice, never not at all.
+  // Stopped between the two, it is written twice, never not at all.
   if (!stash.written) {
-    await keep(() => ({ closed: true }));
+    // Still this window's to write.
+    await keep(() => ({}));
     const all = build(stash, false);
     try {
       replaceImageUrls(all, new Map(Object.entries(stash.files ?? {})));
@@ -220,18 +251,22 @@ async function ready(stash: RescueStash, now: number): Promise<boolean> {
 const free = (stash: RescueStash, now: number) => !stash.claim || now - stash.claim.at > CLAIM_MS;
 
 /**
- * How long until a kept tab no window holds is ready to be taken up (see
- * {@link ready}): 0 for one that is, null for none. For the sync engine,
- * to settle them then.
+ * How long until a kept tab no window holds is to be seen to again, after
+ * settleRescues was asked at `settledAt`: when it is ready, for one still
+ * waiting to be (written in a moment ago, or held, looked at again a while
+ * later), null for none. One that was ready then and is still kept could
+ * not be made: left to the repair pass and the sync engine's next round.
  */
-export async function rescuesDueIn(now = Date.now()): Promise<number | null> {
+export async function rescuesDueIn(settledAt: number, now = Date.now()): Promise<number | null> {
   const rows = await db().meta.where("key").startsWith(`${META.quickRescue}:`).toArray();
   let soonest: number | null = null;
   for (const stash of rows.map((row) => row.value as RescueStash)) {
-    if (!free(stash, now)) continue;
-    const quietIn = stash.closed ? 0 : Math.max(QUIET_MS - (now - stash.at), 0);
-    // Held: looked at again a while later.
-    const wait = quietIn > 0 ? quietIn : (await ready(stash, now)) ? 0 : QUIET_MS;
+    if (!free(stash, now) || stash.closed) continue;
+    const readyAt = stash.at + QUIET_MS;
+    let wait: number;
+    if (await heldNow(stash.noteId, now)) wait = QUIET_MS;
+    else if (readyAt > settledAt) wait = Math.max(readyAt - now, 0);
+    else continue;
     soonest = soonest === null ? wait : Math.min(soonest, wait);
   }
   return soonest;
@@ -257,8 +292,9 @@ export async function settleRescues(now = Date.now()): Promise<string[]> {
     const taken: RescueStash[] = [];
     for (const noteId of due) {
       const stash = (await database.meta.get(rescueKey(noteId)))?.value as RescueStash | undefined;
-      // Taken up by another window, or written in, since it was read.
-      if (!stash || !free(stash, now) || (!stash.closed && now - stash.at < QUIET_MS)) continue;
+      // Taken up by another window, written in, or held, since it was read.
+      if (!stash || !free(stash, now)) continue;
+      if (!stash.closed && (now - stash.at < QUIET_MS || (await heldNow(noteId, now)))) continue;
       const claim = { token, at: Date.now() };
       await database.meta.put({ key: rescueKey(noteId), value: { ...stash, claim } });
       taken.push({ ...stash, claim });

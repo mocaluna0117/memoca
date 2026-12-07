@@ -103,3 +103,13 @@ export const ALLOWED_MIME = [
   /** Locked attachments are uploaded as opaque ciphertext. */
   "application/octet-stream",
 ] as const;
+
+/**
+ * Thrown on, for an older client sending a file to a quick note tab deleted
+ * for good as it was put into another (convex/sync heldForOlder): it keeps
+ * the file, and waits longer each time, until it is loaded anew.
+ */
+export const UPDATE_APP = {
+  code: "UPDATE_APP",
+  message: "新しいバージョンに更新してください。",
+} as const;

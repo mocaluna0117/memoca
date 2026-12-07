@@ -6,7 +6,7 @@ import { db, getMeta, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { ZERO_STAMP, isNewer } from "@/lib/hlc";
 import { purgeMediaCache } from "@/lib/media/media-cache";
-import { stashUnsent } from "@/lib/quick/rescue-stash";
+import { rememberPurgedTab, stashUnsent } from "@/lib/quick/rescue-stash";
 import type { Folder, Note } from "@/lib/types";
 import { dropIntents } from "@/lib/vault/lock-intents";
 import { openUnsentSealed } from "@/lib/vault/unsent-sealed";
@@ -208,6 +208,7 @@ export async function applyBatch(
       database.attachments,
       database.blobs,
       database.meta,
+      database.outbox,
     ],
     async () => {
       for (const remote of batch.folders) {
@@ -222,10 +223,15 @@ export async function applyBatch(
       for (const remote of batch.notes) {
         if (remote.purged) {
           if (await stashUnsent(remote.noteId, remote.purgedFor)) rescued.push(remote.noteId);
+          await rememberPurgedTab(remote.noteId);
           await markDeletedLocked([await database.notes.get(remote.noteId)]);
           marks = undefined;
           await database.notes.delete(remote.noteId);
           await database.updates.where("noteId").equals(remote.noteId).delete();
+          // What is still to be sent of it, refused if sent (set aside by
+          // an older version of the app, which the server held back from
+          // learning of this, convex/sync heldForOlder): it goes too.
+          await database.outbox.filter((entry) => entry.entityId === remote.noteId).delete();
           await database.snapshots.delete(remote.noteId);
           await database.bodies.delete(remote.noteId);
           // A lock this device set out to make goes with it: a note made

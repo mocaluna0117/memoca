@@ -58,6 +58,35 @@ const holdPrefix = (noteId: string) => `${META.quickRescueHold}:${noteId}:`;
 
 export const ownPurges = () => getMeta<Record<string, OwnPurge>>(META.quickMergePurge, {});
 
+/** How long a tab deleted for good is remembered so (see {@link purgedTabs}): as long as one just made may have no note. */
+const PURGED_KEPT_MS = 15 * 60 * 1000;
+
+/**
+ * Remembers a quick note tab deleted for good, as that is taken in (inside
+ * the batch's transaction): see {@link purgedTabs}.
+ */
+export async function rememberPurgedTab(noteId: string, now = Date.now()): Promise<void> {
+  if (!isQuickTab(noteId)) return;
+  const kept = await getMeta<Record<string, number>>(META.quickTabsPurged, {});
+  const fresh = Object.entries(kept).filter(([, at]) => now - at < PURGED_KEPT_MS);
+  await setMeta(META.quickTabsPurged, Object.fromEntries([...fresh, [noteId, now]]));
+}
+
+/**
+ * Quick note tabs deleted for good lately, as this device took that in: a
+ * tab of these with no note is gone, not one just made whose note is yet
+ * to be (lib/quick/draft goneTabs). Shown on, it would be written in where
+ * nothing is kept, and its note made again here.
+ */
+export async function purgedTabs(now = Date.now()): Promise<Set<string>> {
+  const kept = await getMeta<Record<string, number>>(META.quickTabsPurged, {});
+  return new Set(
+    Object.entries(kept)
+      .filter(([, at]) => now - at < PURGED_KEPT_MS)
+      .map(([id]) => id),
+  );
+}
+
 /**
  * As a quick note tab's deletion for good is taken in, before what is
  * stored of it goes: kept (see {@link RescueStash}) where it was put into
@@ -79,6 +108,9 @@ export async function stashUnsent(noteId: string, purgedFor: string | undefined)
   }
   if (purgedFor !== "merge") return false;
   const database = db();
+  // Kept already (the deletion taken in again): as it is, with how far it
+  // has been made a tab.
+  if (await database.meta.get(rescueKey(noteId))) return true;
   const rows = await database.updates.where("noteId").equals(noteId).toArray();
   const updates = rows.map((row) => ({ data: row.data, pushed: row.pushed }));
   // Open in an editor here: what it holds and has not stored yet, which

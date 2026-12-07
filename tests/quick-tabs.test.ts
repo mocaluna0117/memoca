@@ -157,6 +157,8 @@ describe("tabs closed on another device", () => {
     expect(goneTabs([TODO_TAB_ID, closed, open, justMade], notes, Date.now())).toEqual([closed]);
     // Long made, its note gone from this device (purged from the trash): gone.
     expect(goneTabs([TODO_TAB_ID, closed, open, purged], notes, later)).toEqual([closed, purged]);
+    // Deleted for good a moment ago, as taken in here: gone, not still to be made.
+    expect(goneTabs([justMade], notes, Date.now(), new Set([justMade]))).toEqual([justMade]);
   });
 
   test("forgotten, they no longer count against the most there may be, and another is shown in their place", async () => {

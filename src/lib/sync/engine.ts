@@ -222,8 +222,6 @@ export class SyncEngine {
   private quickSettledAt = 0;
   /** When what was kept of quick note tabs deleted so elsewhere is next seen to (settleRescuesNow). */
   private rescueTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Times in a row a kept tab was ready and not made (settleRescuesNow). */
-  private rescueRetries = 0;
   /** Whether every note's name has been settled since this engine started (see receive). */
   private settledTitles = false;
   private listeners = new Set<Listener>();
@@ -873,13 +871,10 @@ export class SyncEngine {
     if (this.stopped) return;
     const rescue = await import("@/lib/quick/rescue").catch(() => null);
     if (!rescue || this.stopped) return;
-    await rescue.settleRescues().catch(() => undefined);
-    const wait = await rescue.rescuesDueIn().catch(() => null);
+    const settledAt = Date.now();
+    await rescue.settleRescues(settledAt).catch(() => undefined);
+    const wait = await rescue.rescuesDueIn(settledAt).catch(() => null);
     if (wait === null || this.stopped || this.rescueTimer) return;
-    // Ready still as it was seen to: it could not be made (it is tried
-    // again a few times, then left to settleQuickSoon and the repair pass).
-    this.rescueRetries = wait === 0 ? this.rescueRetries + 1 : 0;
-    if (this.rescueRetries > 3) return;
     this.rescueTimer = setTimeout(
       () => {
         this.rescueTimer = null;
@@ -1426,7 +1421,10 @@ export class SyncEngine {
         (entry) =>
           entry.stuck !== undefined &&
           (signedOutError(entry.lastError ?? "") ||
-            (entry.lastError ?? "").includes('"RATE_LIMITED"')),
+            (entry.lastError ?? "").includes('"RATE_LIMITED"') ||
+            // Set aside by an older version of the app, held back by the
+            // server until it was loaded anew (convex/sync heldForOlder).
+            (entry.lastError ?? "").includes('"UPDATE_APP"')),
       )
       .modify((entry) => {
         delete entry.stuck;

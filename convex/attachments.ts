@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { type MutationCtx, internalMutation, mutation, query } from "./_generated/server";
@@ -10,6 +10,7 @@ import {
   RESERVATION_TTL_MS,
   SWEEP_BATCH,
   UNREFERENCED_GRACE_MS,
+  UPDATE_APP,
 } from "./lib/constants";
 import { sealedV } from "./lib/ops";
 import { allNotesReported, isInUse, settleUse, unusedSince } from "./lib/refs";
@@ -49,6 +50,8 @@ export const reserve = mutation({
      * none and are told to load the page again, their file kept.
      */
     sha256: v.optional(v.string()),
+    /** As sync.pull's: older clients leave it out (convex/sync heldForOlder). */
+    mergeAware: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
@@ -88,6 +91,13 @@ export const reserve = mutation({
       .query("notes")
       .withIndex("by_user_note", (q) => q.eq("userId", user._id).eq("noteId", args.noteId))
       .unique();
+    if (note?.purged && note.purgedFor === "merge" && !args.mergeAware) {
+      // An older client, held before it learns of this (sync heldForOlder):
+      // told the note is unknown, it asks again every few seconds while the
+      // note is still there for it. Thrown on, it keeps the file and waits
+      // longer each time.
+      throw new ConvexError(UPDATE_APP);
+    }
     if (!note || note.purged) {
       return { status: "rejected" as const, reason: "unknownNote", uploadUrl: null };
     }

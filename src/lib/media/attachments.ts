@@ -537,6 +537,10 @@ export async function flushUploads(client: ConvexReactClient): Promise<void> {
         // Of the very blob sent below: the server takes the file only from
         // the account that said it would upload it (convex/lib/files).
         sha256: await sha256Hex(body),
+        // It keeps a quick note tab's files as the tab is deleted for good,
+        // put into another (lib/quick/rescue): not held back, as older
+        // clients are (convex/sync heldForOlder).
+        mergeAware: true,
       });
 
       if (reservation.status === "already") {
@@ -552,6 +556,13 @@ export async function flushUploads(client: ConvexReactClient): Promise<void> {
       if (reservation.status === "rejected" && reservation.reason === "unknownNote" && note && !note.purged) {
         // A note made here that has not reached the server yet: files go up
         // before the notes they belong to, so this one waits for its note.
+        continue;
+      }
+      if (reservation.status === "rejected" && reservation.reason === "unknownNote" && !note) {
+        // Its note deleted for good, here too: nothing to send it for, and
+        // nothing to tell (a quick note tab's, kept as a tab of its own,
+        // waits above, and does not get here).
+        await discardStaged(item.attachmentId);
         continue;
       }
       if (reservation.status === "ok" && reservation.uploadUrl && !item.reserved) {

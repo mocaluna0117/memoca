@@ -297,17 +297,22 @@ async function writePieces(handle: Handle, pieces: Uint8Array[]): Promise<void> 
   if (stored) reportAlert("saveOk");
 }
 
+/**
+ * An edit to a note deleted for good, as that was taken in here: added to
+ * what was kept of it, where it is a quick note tab put into another
+ * elsewhere not yet made a tab of its own (lib/quick/rescue-stash): written
+ * in another window, or an image put in, after the deletion came. Gone
+ * with it otherwise.
+ */
+async function storeGone(noteId: string, merged: Uint8Array): Promise<"stored" | "dropped"> {
+  const { appendLate } = await import("@/lib/quick/rescue-stash");
+  return (await appendLate(noteId, merged)) ? "stored" : "dropped";
+}
+
 async function write(handle: Handle, merged: Uint8Array): Promise<"stored" | "kept" | "dropped"> {
   const database = db();
   const note = await database.notes.get(handle.noteId);
-  if (!note) {
-    // A quick note tab deleted for good as it was put into another
-    // elsewhere, what was kept of it not yet made a tab: added to that
-    // (lib/quick/rescue-stash). Written in another window, or an image put
-    // in, after the deletion was taken in.
-    const { appendLate } = await import("@/lib/quick/rescue-stash");
-    return (await appendLate(handle.noteId, merged)) ? "stored" : "dropped";
-  }
+  if (!note) return storeGone(handle.noteId, merged);
 
   const opId = uuidv7();
   let data = merged;
@@ -331,7 +336,14 @@ async function write(handle: Handle, merged: Uint8Array): Promise<"stored" | "ke
   // Stored and queued together, or neither: stored but never queued, an
   // update would never reach the server, where nothing built on it could be
   // read, and it would be stored a second time when written again.
-  await database.transaction("rw", [database.updates, database.outbox], async () => {
+  // The note read again as it is stored: deleted for good meanwhile (as
+  // the pull took that in), what is stored now would be left behind.
+  let gone = false;
+  await database.transaction("rw", [database.notes, database.updates, database.outbox], async () => {
+    if (!(await database.notes.get(handle.noteId))) {
+      gone = true;
+      return;
+    }
     await database.updates.add({
       noteId: handle.noteId,
       seq: null,
@@ -356,6 +368,7 @@ async function write(handle: Handle, merged: Uint8Array): Promise<"stored" | "ke
       },
     });
   });
+  if (gone) return storeGone(handle.noteId, merged);
 
   // Stored: this device's other windows with it open take it in at once.
   tellPeers(

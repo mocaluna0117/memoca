@@ -605,9 +605,9 @@ describe("flushUploads", () => {
     expect(await queuedBytes()).toBe(0);
   });
 
-  test("a file for a note gone from this device is given up", async () => {
+  test("a file for a note gone from this device is given up, nothing said (the note is gone)", async () => {
     await putNote("n1", false);
-    await stageUpload({
+    const ref = await stageUpload({
       noteId: "n1",
       file: new File([], "a.webp", { type: "image/webp" }),
       prepared: { blob: image(10), mime: "image/webp", width: 1, height: 1 },
@@ -616,8 +616,9 @@ describe("flushUploads", () => {
     const server = fakeConvex({
       "attachments:reserve": () => ({ status: "rejected", reason: "unknownNote", uploadUrl: null }),
     });
-    await expect(flushUploads(server.client)).rejects.toThrow();
+    await flushUploads(server.client);
     expect(await db().pendingUploads.count()).toBe(0);
+    expect(await db().attachments.get(ref.slice(ref.lastIndexOf("/") + 1))).toBeUndefined();
   });
 });
 

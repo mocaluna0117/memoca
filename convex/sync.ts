@@ -7,6 +7,7 @@ import {
   MAX_FOLDER_DEPTH,
   PULL_BYTE_BUDGET,
   PULL_PAGE_LIMIT,
+  UPDATE_APP,
   UPDATE_INLINE_LIMIT,
 } from "./lib/constants";
 import { uploadedSize } from "./lib/files";
@@ -69,16 +70,32 @@ export const pull = query({
       .unique();
     const headSeq = head?.seq ?? 0;
 
+    // Notes first, a row at a time: an older client is held just before the
+    // first quick note tab deleted for good as it was put into another (see
+    // heldForOlder), and nothing past it is read, in any table. Held where
+    // it is, it is asked again as anything of the account changes: one row
+    // read, not a page of each table every time.
+    const noteRows: Doc<"notes">[] = [];
+    let heldAt: number | undefined;
+    for await (const row of ctx.db
+      .query("notes")
+      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))) {
+      if (!args.mergeAware && heldForOlder(row)) {
+        heldAt = row.seq;
+        break;
+      }
+      noteRows.push(row);
+      if (noteRows.length >= limit) break;
+    }
+    const before = heldAt ?? Number.MAX_SAFE_INTEGER;
     // Written out per table rather than through a generic helper: the index
     // range builder's types are table-specific and do not survive a type
     // parameter.
     const folderRows = await ctx.db
       .query("folders")
-      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))
-      .take(limit);
-    const noteRows = await ctx.db
-      .query("notes")
-      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))
+      .withIndex("by_user_seq", (q) =>
+        q.eq("userId", userId).gt("seq", since).lt("seq", before),
+      )
       .take(limit);
     // Updates and snapshots a row at a time, and no further than is sent:
     // the updates past the byte budget, and the snapshots' bytes (sent as
@@ -92,7 +109,9 @@ export const pull = query({
     let updatesTruncated = false;
     for await (const row of ctx.db
       .query("noteUpdates")
-      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))) {
+      .withIndex("by_user_seq", (q) =>
+        q.eq("userId", userId).gt("seq", since).lt("seq", before),
+      )) {
       if (updateRows.length > 0 && spent + row.size > PULL_BYTE_BUDGET) {
         updatesTruncated = true;
         break;
@@ -106,7 +125,9 @@ export const pull = query({
     let snapshotsFull = false;
     for await (const row of ctx.db
       .query("noteSnapshots")
-      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))) {
+      .withIndex("by_user_seq", (q) =>
+        q.eq("userId", userId).gt("seq", since).lt("seq", before),
+      )) {
       snapshotRows.push(row);
       snapshotBytes += row.payload?.byteLength ?? 0;
       if (snapshotRows.length >= limit || snapshotBytes >= SNAPSHOTS_READ_BUDGET) {
@@ -116,7 +137,9 @@ export const pull = query({
     }
     const attachmentRows = await ctx.db
       .query("attachments")
-      .withIndex("by_user_seq", (q) => q.eq("userId", userId).gt("seq", since))
+      .withIndex("by_user_seq", (q) =>
+        q.eq("userId", userId).gt("seq", since).lt("seq", before),
+      )
       .take(limit);
 
     const pages: { rows: { seq: number }[]; full: boolean }[] = [
@@ -137,10 +160,9 @@ export const pull = query({
     }
     if (!Number.isFinite(cursor)) cursor = Math.max(maxSeen, since);
 
-    // An older client is held just before a quick note tab deleted for good
-    // as it was put into another (see heldForOlder).
-    const held = args.mergeAware ? undefined : heldForOlder(noteRows, cursor);
-    if (held !== undefined) cursor = Math.min(cursor, held);
+    // Held (see heldForOlder): no further than just before it.
+    const held = heldAt !== undefined && heldAt - 1 <= cursor ? heldAt - 1 : undefined;
+    if (held !== undefined) cursor = held;
 
     const upTo = <T extends { seq: number }>(rows: T[]) => rows.filter((r) => r.seq <= cursor);
 
@@ -192,27 +214,24 @@ export const pull = query({
  * deletion in, lets go of what it wrote in the tab and had not sent, and
  * drops it as the server refuses it; a client that knows of it keeps that
  * as a tab of its own (src/lib/quick/rescue). Held, it takes in nothing
- * past it, and what it sends to the tab waits (see {@link refuseOlder}),
- * until it is loaded anew as a newer client, which it is offered.
+ * past it, and what it sends to the tab waits (see {@link refuseOlder},
+ * and attachments.reserve), until it is loaded anew as a newer client,
+ * which it is offered.
  */
-function heldForOlder(noteRows: Doc<"notes">[], cursor: number): number | undefined {
-  const first = noteRows.find((row) => row.seq <= cursor && row.purged && row.purgedFor === "merge");
-  return first ? first.seq - 1 : undefined;
+function heldForOlder(row: Doc<"notes">): boolean {
+  return row.purged && row.purgedFor === "merge";
 }
 
 /**
- * Thrown on, for an older client (see {@link heldForOlder}), as it sends
- * an edit or a file to a quick note tab deleted for good as it was put
- * into another: refused, it would let go of it. Thrown on, it keeps it,
- * and sets it aside after a few tries.
+ * Whether what an older client (see {@link heldForOlder}) sends to a note
+ * is for a quick note tab deleted for good as it was put into another:
+ * refused as "purged", it would let go of it.
  */
-function refuseOlder(session: Session, note: Doc<"notes"> | null): void {
-  if (session.mergeAware || !note?.purged || note.purgedFor !== "merge") return;
-  throw new ConvexError({
-    code: "UPDATE_APP",
-    message: "新しいバージョンに更新してください。",
-  });
+function forMergedOlder(session: Session, note: Doc<"notes"> | null): boolean {
+  return !session.mergeAware && note?.purged === true && note.purgedFor === "merge";
 }
+
+
 
 export function publicFolder(f: Doc<"folders">) {
   return {
@@ -755,7 +774,10 @@ async function applyUpdateOp(
 
   const note = await getNote(ctx, session.user._id, op.noteId);
   if (!note) return reject(op.opId, "unknownNote");
-  refuseOlder(session, note);
+  // An older client sets an edit refused as too large aside at once, and
+  // keeps it: sent again by hand, or let go of as the deletion comes in,
+  // once it is loaded anew.
+  if (forMergedOlder(session, note)) return reject(op.opId, "tooLarge");
   if (note.purged) return reject(op.opId, "purged");
   // The epoch is the fence that stops a device which has not noticed a lock
   // from writing readable content to the server.
@@ -826,7 +848,9 @@ async function applyAttachmentCommit(
   if (row.status === "committed") return ok(op.opId);
   if (row.status === "orphan") return reject(op.opId, "reservationExpired");
   if (row.deletedAt !== null) {
-    refuseOlder(session, await getNote(ctx, session.user._id, row.noteId));
+    if (forMergedOlder(session, await getNote(ctx, session.user._id, row.noteId))) {
+      throw new ConvexError(UPDATE_APP);
+    }
     // Its note was purged while it was on its way: the row is only a
     // tombstone now. The upload is not kept, and the room it held goes back.
     // Unless another row holds the file already: then it is that row's.

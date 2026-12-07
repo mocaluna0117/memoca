@@ -6,6 +6,7 @@ import { db, getMeta, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { copiedBlob } from "@/lib/media/blob-copy";
 import { quickLimit } from "@/lib/quick/limits";
+import { purgedTabs } from "@/lib/quick/rescue-stash";
 import { quickLines } from "@/lib/quick/text";
 import { QUICK_TAB_PREFIX, TODO_TAB_ID, isQuickTab } from "@/lib/quick/todo-id";
 import { setNoteTrashed } from "@/lib/sync/mutations";
@@ -344,13 +345,15 @@ export function goneTabs(
   ids: readonly string[],
   notes: readonly { noteId: string; deletedAt: number | null; purged?: boolean }[],
   now: number,
+  /** Tabs deleted for good lately, as taken in here (lib/quick/rescue-stash purgedTabs). */
+  purged: ReadonlySet<string> = new Set(),
 ): string[] {
   const rows = new Map(notes.map((note) => [note.noteId, note]));
   return ids.filter((id) => {
     if (!isQuickTab(id)) return false;
     const note = rows.get(id);
     if (note) return note.purged === true || note.deletedAt !== null;
-    return now - tabMadeAt(id) > NOTE_MADE_WITHIN_MS;
+    return purged.has(id) || now - tabMadeAt(id) > NOTE_MADE_WITHIN_MS;
   });
 }
 
@@ -619,7 +622,7 @@ export function useQuickTabs(
       faces.set(note.noteId, { text, images: count, unsaved: seen[note.noteId] ?? (text.trim() !== "" || count > 0) });
     }
     // Closed on another device: to be taken out of this one's (Tabbed).
-    const gone = goneTabs(kept.ids, notes, Date.now());
+    const gone = goneTabs(kept.ids, notes, Date.now(), await purgedTabs());
     // Opened here a moment ago, its note not made yet: shown, empty.
     for (const id of kept.ids) {
       if (isQuickTab(id) && !known.has(id) && !gone.includes(id)) faces.set(id, { text: "", images: 0, unsaved: false });
