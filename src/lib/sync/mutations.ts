@@ -8,6 +8,7 @@ import { byPinPlace, placeAt } from "@/lib/note-order";
 import type { Folder, Note, Stamp } from "@/lib/types";
 import { stamp } from "./clock";
 import { enqueue } from "./outbox";
+import { sealingSince, untilSealed } from "./sealing-hold";
 import { subtreeIds } from "@/lib/tree";
 import { coveringFolderOf, lockCoverage, needsLock } from "@/lib/vault/model";
 import { intendLocks } from "@/lib/vault/lock-intents";
@@ -554,8 +555,14 @@ export async function settleAllNoteTitles(): Promise<void> {
 /** Writes a note's title, as it is given. */
 async function writeTitle(noteId: string, title: string): Promise<void> {
   const database = db();
-  const note = await database.notes.get(noteId);
+  let note = await database.notes.get(noteId);
   if (!note) return;
+  // Being locked here this moment: written once that is through, sealed.
+  if (!note.locked && (await sealingSince(noteId)) !== undefined) {
+    await untilSealed(noteId);
+    note = await database.notes.get(noteId);
+    if (!note) return;
+  }
   const { ts } = await now();
 
   if (note.locked) {

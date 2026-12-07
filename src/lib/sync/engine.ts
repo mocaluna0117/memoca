@@ -1180,7 +1180,7 @@ export class SyncEngine {
               entry.stuck === undefined &&
               !(entry.retryAt && entry.retryAt > now) &&
               !failedNow.has(entry.opId) &&
-              !(entry.kind === "update" && sealing.has(entry.entityId)),
+              !((entry.kind === "update" || entry.kind === "note") && sealing.has(entry.entityId)),
           )
           .limit(PUSH_OP_LIMIT)
           .toArray();
@@ -1197,6 +1197,10 @@ export class SyncEngine {
           this.again = true;
           continue;
         }
+        // A title or first line written in plain for a note locked since
+        // (by this device or another, in the moment it was being locked
+        // say): not sent. Its title went sealed with the lock.
+        if (await this.plainNamesForLocked(entries)) continue;
 
         const ops: Record<string, unknown>[] = [];
         let bytes = 0;
@@ -1669,6 +1673,42 @@ export class SyncEngine {
     const notes = await db().notes.bulkGet([...new Set(plain.map((entry) => entry.entityId))]);
     const locked = new Set(notes.flatMap((note) => (note?.locked ? [note.noteId] : [])));
     return plain.filter((entry) => locked.has(entry.entityId)).map((entry) => entry.opId);
+  }
+
+  /**
+   * Takes the plain title and first line out of queued changes of notes
+   * locked here (a change with nothing else is let go of). Whether any was.
+   */
+  private async plainNamesForLocked(
+    entries: { opId: string; kind: string; entityId: string; payload: unknown }[],
+  ): Promise<boolean> {
+    type NoteOp = Record<string, unknown> & {
+      title?: { value: unknown; preview?: unknown };
+      preview?: { value: unknown };
+    };
+    const named = entries.filter((entry) => {
+      if (entry.kind !== "note") return false;
+      const payload = entry.payload as NoteOp;
+      return (
+        (payload.title !== undefined && (payload.title.value != null || payload.title.preview != null)) ||
+        (payload.preview !== undefined && payload.preview.value != null)
+      );
+    });
+    if (named.length === 0) return false;
+    const database = db();
+    const notes = await database.notes.bulkGet([...new Set(named.map((entry) => entry.entityId))]);
+    const locked = new Set(notes.flatMap((note) => (note?.locked ? [note.noteId] : [])));
+    const plain = named.filter((entry) => locked.has(entry.entityId));
+    if (plain.length === 0) return false;
+    for (const entry of plain) {
+      const rest: Record<string, unknown> = { ...(entry.payload as NoteOp) };
+      delete rest.title;
+      delete rest.preview;
+      const left = Object.keys(rest).filter((key) => !["kind", "noteId", "opId"].includes(key));
+      if (left.length === 0) await database.outbox.delete(entry.opId);
+      else await database.outbox.update(entry.opId, { payload: rest });
+    }
+    return true;
   }
 
   private async rebaseRefused(): Promise<boolean> {

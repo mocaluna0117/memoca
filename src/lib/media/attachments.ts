@@ -18,6 +18,7 @@ import { shownType } from "./shown-type";
 
 import { refFor } from "./ref";
 import { sealedFileOwners } from "@/lib/vault/sealed-record";
+import { sealingSince } from "@/lib/sync/sealing-hold";
 
 export { REF_PREFIX, idFromRef, refFor } from "./ref";
 
@@ -493,6 +494,9 @@ export async function flushUploads(client: ConvexReactClient): Promise<void> {
       // A copy made for a lock waits for it: sent once the note is locked,
       // taken back if the lock does not go through.
       if (item.heldForLock && note?.locked !== true) continue;
+      // Being locked here this moment: waits, to go up as the lock leaves
+      // the note (encrypted, if it goes through).
+      if (note && !note.locked && (await sealingSince(item.noteId)) !== undefined) continue;
       if (!note) {
         // A quick note tab put into another elsewhere and deleted for good,
         // what this device wrote in it kept: the file goes up as the tab
