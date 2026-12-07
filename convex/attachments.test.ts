@@ -309,6 +309,49 @@ describe("the daily sweep", () => {
     expect((await sweep(t, later)).deleted).toBe(1);
   });
 
+  test("another account's many files waiting on a report do not keep the sweep from this one's", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      const { markedAt } = await unusedFile(t);
+      // Account B: 1500 unused files marked earlier (so read first), and a
+      // note it never reports, so none of them can go.
+      const userB = await seedUser(t, AUTH_B);
+      const asB = t.withIdentity({ subject: AUTH_B });
+      await pushNote(asB, "b-unreported");
+      await edit(t, "b-unreported", 9);
+      await t.run(async (ctx) => {
+        for (let i = 0; i < 1500; i += 1) {
+          await ctx.db.insert("attachments", {
+            userId: userB,
+            attachmentId: `b-${i}`,
+            noteId: "b-unreported",
+            status: "committed",
+            storageId: null,
+            reservedBytes: 0,
+            bytes: 1,
+            mime: "image/webp",
+            name: null,
+            locked: false,
+            width: null,
+            height: null,
+            unreferencedAt: 1,
+            deletedAt: null,
+            expiresAt: null,
+            seq: 1,
+            createdAt: 0,
+          });
+        }
+      });
+      await sweep(t, markedAt + UNREFERENCED_GRACE_MS + DAY);
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect((await file(t, "img"))?.deletedAt).not.toBeNull();
+      expect((await file(t, "b-0"))?.deletedAt).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("a note in the trash still counts, and must be reported too", async () => {
     const t = setup();
     const { as, markedAt } = await unusedFile(t);

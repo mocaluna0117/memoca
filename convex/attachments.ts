@@ -400,52 +400,100 @@ export const sweepUnreferenced = internalMutation({
   args: { now: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const now = args.now ?? Date.now();
-    const cutoff = now - UNREFERENCED_GRACE_MS;
-
     const orphans = await deleteOrphans(ctx);
-
-    const expired = ctx.db
-      .query("attachments")
-      .withIndex("by_unreferenced", (q) => q.gt("unreferencedAt", 0).lt("unreferencedAt", cutoff));
-    const ready = new Map<Id<"users">, boolean>();
-    const freed = new Map<Id<"users">, number>();
-    const writers = new Map<Id<"users">, Awaited<ReturnType<typeof openSeq>>>();
-    let deleted = 0;
-    let waiting = 0;
-    let scanned = 0;
-    // Read past files whose owner is not ready yet, so one user's pending
-    // reports cannot hold everyone else's deletions back; but only so far.
-    for await (const row of expired) {
-      scanned += 1;
-      if (scanned > SWEEP_BATCH * 10 || deleted >= SWEEP_BATCH || (await nearLimit(ctx))) break;
-      if (row.status !== "committed" || row.deletedAt !== null) continue;
-      if (await isInUse(ctx, row.userId, row.attachmentId)) {
-        await ctx.db.patch("attachments", row._id, { unreferencedAt: null });
-        continue;
-      }
-      if (!ready.has(row.userId)) ready.set(row.userId, await allNotesReported(ctx, row.userId));
-      if (!ready.get(row.userId)) {
-        waiting += 1;
-        continue;
-      }
-      let seq = writers.get(row.userId);
-      if (!seq) {
-        seq = await openSeq(ctx, row.userId);
-        writers.set(row.userId, seq);
-      }
-      if (row.storageId) await ctx.storage.delete(row.storageId);
-      await ctx.db.patch("attachments", row._id, fileTombstone(now, seq.next()));
-      freed.set(row.userId, (freed.get(row.userId) ?? 0) + row.bytes);
-      deleted += 1;
-    }
-    for (const [userId, bytes] of freed) {
-      const user = await ctx.db.get("users", userId);
-      if (user) await ctx.db.patch("users", userId, { usedBytes: Math.max(0, user.usedBytes - bytes) });
-    }
-    for (const seq of writers.values()) await seq.commit();
+    const { deleted, waiting } = await sweepUnreferencedFrom(ctx, now, null, 0);
     return { orphans, deleted, waiting };
   },
 });
+
+/** The daily sweep's next page of files unused past the grace (see {@link sweepUnreferencedFrom}). */
+export const sweepUnreferencedPage = internalMutation({
+  args: { now: v.number(), cursor: v.union(v.string(), v.null()), round: v.number() },
+  handler: async (ctx, { now, cursor, round }) => await sweepUnreferencedFrom(ctx, now, cursor, round),
+});
+
+/** Files unused past the grace read per page, and how many bytes at most. */
+const UNREFERENCED_PAGE = 200;
+const UNREFERENCED_PAGE_BYTES = 4 * 1024 * 1024;
+/** How many runs one day's sweep may take, at most: some 10k files, a bound on what one account can make it read. */
+const MAX_SWEEP_ROUNDS = 50;
+
+/**
+ * Deletes a page of files unused past the grace, from `cursor`, then goes on
+ * from where it stopped in a run of its own, to the end of them. Files whose
+ * owner has not reported every note are passed over, not waited at: however
+ * many one account has, everyone else's are still reached the same day.
+ * A run that stops partway (enough deleted, or the reads near the limit)
+ * reads its page again; one that got nowhere ends the day's sweep.
+ */
+async function sweepUnreferencedFrom(
+  ctx: MutationCtx,
+  now: number,
+  cursor: string | null,
+  round: number,
+): Promise<{ deleted: number; waiting: number }> {
+  const cutoff = now - UNREFERENCED_GRACE_MS;
+  const page = await ctx.db
+    .query("attachments")
+    .withIndex("by_unreferenced", (q) => q.gt("unreferencedAt", 0).lt("unreferencedAt", cutoff))
+    .paginate({ numItems: UNREFERENCED_PAGE, cursor, maximumBytesRead: UNREFERENCED_PAGE_BYTES });
+  const ready = new Map<Id<"users">, boolean>();
+  const freed = new Map<Id<"users">, number>();
+  const writers = new Map<Id<"users">, Awaited<ReturnType<typeof openSeq>>>();
+  let deleted = 0;
+  let waiting = 0;
+  let settled = 0;
+  let stopped = false;
+  for (const row of page.page) {
+    if (deleted >= SWEEP_BATCH || (await nearLimit(ctx))) {
+      stopped = true;
+      break;
+    }
+    if (row.status !== "committed" || row.deletedAt !== null) continue;
+    if (await isInUse(ctx, row.userId, row.attachmentId)) {
+      await ctx.db.patch("attachments", row._id, { unreferencedAt: null });
+      settled += 1;
+      continue;
+    }
+    if (!ready.has(row.userId)) ready.set(row.userId, await allNotesReported(ctx, row.userId));
+    if (!ready.get(row.userId)) {
+      waiting += 1;
+      continue;
+    }
+    let seq = writers.get(row.userId);
+    if (!seq) {
+      seq = await openSeq(ctx, row.userId);
+      writers.set(row.userId, seq);
+    }
+    if (row.storageId) await ctx.storage.delete(row.storageId);
+    await ctx.db.patch("attachments", row._id, fileTombstone(now, seq.next()));
+    freed.set(row.userId, (freed.get(row.userId) ?? 0) + row.bytes);
+    deleted += 1;
+  }
+  for (const [userId, bytes] of freed) {
+    const user = await ctx.db.get("users", userId);
+    if (user) await ctx.db.patch("users", userId, { usedBytes: Math.max(0, user.usedBytes - bytes) });
+  }
+  for (const seq of writers.values()) await seq.commit();
+
+  // Stopped partway: the same page again, now without what this run took
+  // out of it; a page read to its end: the next one.
+  let next: string | null | undefined;
+  if (stopped) next = deleted + settled > 0 ? cursor : undefined;
+  else next = page.isDone ? undefined : page.continueCursor;
+  if (stopped && deleted + settled === 0) {
+    console.error("sweepUnreferenced: a run deleted nothing before its limit; stopped for today");
+  } else if (next !== undefined && round + 1 >= MAX_SWEEP_ROUNDS) {
+    console.error("sweepUnreferenced: stopped after the most runs a day");
+  } else if (next !== undefined) {
+    await ctx.scheduler.runAfter(0, internal.attachments.sweepUnreferencedPage, {
+      now,
+      cursor: next,
+      round: round + 1,
+    });
+  }
+  return { deleted, waiting };
+}
 
 /**
  * Deletes the rows, and any file, of uploads that never completed (released
