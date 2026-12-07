@@ -3,7 +3,8 @@
 import { uuidv7 } from "uuidv7";
 import * as Y from "yjs";
 import { db, getMeta, setMeta } from "@/lib/db";
-import { META } from "@/lib/db/meta";
+import { META, deviceId } from "@/lib/db/meta";
+import { closedHereAsIs } from "@/lib/quick/closed";
 import { isQuickTab } from "@/lib/quick/todo-id";
 import { openDoc } from "@/lib/sync/docs";
 import type { Stamp } from "@/lib/types";
@@ -121,6 +122,21 @@ export async function stashUnsent(noteId: string, purgedFor: string | undefined)
   if (!snapshot && updates.length === 0) return false;
   // A tab is never locked: sealed parts are not a tab's to keep.
   if (snapshot?.iv || rows.some((row) => row.iv)) return false;
+  // Closed here, and nothing written in it since: let go of by the person
+  // here, not to come back as a tab of its own.
+  const note = await database.notes.get(noteId);
+  if (note) {
+    const doc = new Y.Doc();
+    try {
+      if (snapshot) Y.applyUpdate(doc, snapshot.data);
+      for (const update of updates) Y.applyUpdate(doc, update.data);
+      if (closedHereAsIs(doc, note, await deviceId())) return false;
+    } catch {
+      // Not read: kept, as ever.
+    } finally {
+      doc.destroy();
+    }
+  }
   const stash: RescueStash = {
     noteId,
     snapshot: snapshot?.data ?? null,

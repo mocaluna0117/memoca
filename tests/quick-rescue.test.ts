@@ -151,14 +151,36 @@ describe("a tab put into another elsewhere and deleted for good, as that is take
     expect(rescued).toEqual([]);
   });
 
-  test("what was not sent changes nothing it shows (its close mark, say): kept, then let go of", async () => {
+  test("closed here, nothing written in it since (its close mark alone not sent): let go of at once", async () => {
     const id = await tab(["牛乳"]);
     await closeTab(ME, id);
     const { rescued } = await applyBatch(purgeOf(id, "merge") as never);
-    expect(rescued).toEqual([id]);
+    expect(rescued).toEqual([]);
     expect(await settleRescues(later())).toEqual([]);
     expect(await otherTabs()).toHaveLength(0);
     expect(await getMeta(rescueKey(id), null)).toBeNull();
+  });
+
+  test("written in here offline, then thrown away here (×): not kept, never back as a tab", async () => {
+    const id = await tab(["牛乳"]);
+    await write(id, ["やっぱり要らない下書き"], false);
+    await closeTab(ME, id);
+    const { rescued } = await applyBatch(purgeOf(id, "merge") as never);
+    expect(rescued).toEqual([]);
+    expect(await settleRescues(later())).toEqual([]);
+    expect(await otherTabs()).toHaveLength(0);
+  });
+
+  test("closed here, then written in here again before the deletion came: kept, and made a tab", async () => {
+    const id = await tab(["牛乳"]);
+    await closeTab(ME, id);
+    // Written in the closed tab (an image finishing in it, say), not sent.
+    await write(id, ["閉じたあとに入った行"], false);
+    const { rescued } = await applyBatch(purgeOf(id, "merge") as never);
+    expect(rescued).toEqual([id]);
+    const made = await settleRescues(later());
+    expect(made).toHaveLength(1);
+    expect(await withDetachedDoc(made[0]!, extractText)).toContain("閉じたあとに入った行");
   });
 
   test("its edits still queued (set aside by an older version, held back by the server): go, kept in what was kept", async () => {

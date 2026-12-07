@@ -147,6 +147,27 @@ export async function keepMarkWith(doc: Y.Doc, tabId: string, write: () => void)
 const sameContent = (mark: ClosedMark, now: { key: string; refs: string }) =>
   mark.key === now.key && mark.refs === now.refs;
 
+/**
+ * Whether a tab in the trash was closed here, as `doc` holds it now (all
+ * this device has of it, sent or not): its mark this device's, for the time
+ * it went to the trash, and nothing written in it since. What this device
+ * holds of such a tab was let go of by the person here.
+ */
+export function closedHereAsIs(
+  doc: Y.Doc,
+  note: { deletedAt: number | null; ts: { trash: Stamp } },
+  by: string,
+): boolean {
+  const mark = readClosed(doc);
+  return (
+    mark !== null &&
+    note.deletedAt !== null &&
+    mark.by === by &&
+    sameStamp(mark.trash, note.ts.trash) &&
+    sameContent(mark, contentOf(doc))
+  );
+}
+
 /** Whether a tab in the trash is to be opened again (see above), as this device has it now. */
 async function toReopen(tabId: string): Promise<Stamp | null> {
   const database = db();
