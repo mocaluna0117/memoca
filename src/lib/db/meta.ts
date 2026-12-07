@@ -111,6 +111,13 @@ export const META = {
    * be made (lib/quick/draft goneTabs). Only for as long as a tab may be so.
    */
   quickTabsPurged: "quickTabsPurged",
+  /**
+   * Wrapped keys of epochs locked notes have left here (locked again
+   * elsewhere) while this device held edits sealed under them it had not
+   * sent: by note, then epoch, until those are sent again under the note's
+   * new key (sync/engine rebaseNote). Wrapped by the vault, as a note's is.
+   */
+  leftKeys: "leftKeys",
   /** Images written again as WebP whose replacement the server has yet to hear of. */
   replacedToTell: "replacedToTell",
   /** Images that, written again as WebP, came to no less (or are animated): not offered again. */

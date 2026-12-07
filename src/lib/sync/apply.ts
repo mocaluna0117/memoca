@@ -256,6 +256,9 @@ export async function applyBatch(
           }
         }
         const merged = local ? mergeNote(local, remote) : toNote(remote);
+        if (local?.locked && local.wrappedKey && merged.keyEpoch > local.keyEpoch) {
+          await keepLeftKey(local);
+        }
         await database.notes.put(merged);
         if (local?.locked && !merged.locked && unsealed.size > 0) {
           // Kept as typed, under the epoch they were typed in, to go again
@@ -394,14 +397,19 @@ export async function applyBatch(
         }
       }
 
-      // Locked files deleted here, with their notes: read when first needed.
+      // Locked notes' files deleted here, with their notes: read when first needed.
       let fileNotes: Record<string, string> | undefined;
       let fileNotesChanged = false;
       for (const remote of batch.attachments) {
         const before = await database.attachments.get(remote.attachmentId);
         if (remote.deletedAt !== null) {
-          // A locked file's note kept past its row (see below).
-          if (before?.locked) {
+          // A locked file's note kept past its row (see below), and so a
+          // locked note's file said plain first: deleted, then made again
+          // as another note's, it would be taken as that note's.
+          if (
+            before &&
+            (before.locked || (await database.notes.get(before.noteId))?.locked === true)
+          ) {
             fileNotes ??= await getMeta<Record<string, string>>(META.fileNotes, {});
             fileNotes[remote.attachmentId] = before.noteId;
             fileNotesChanged = true;
@@ -445,3 +453,27 @@ export async function applyBatch(
     echoed: [...echoed],
   };
 }
+
+/**
+ * A locked note's key epoch left here: its wrapped key kept, where this
+ * device holds edits sealed under it it has not sent, so that they are
+ * opened and sent again under the new one (sync/engine rebaseNote), not
+ * dropped as unreadable. Inside the batch's transaction.
+ */
+async function keepLeftKey(local: Note): Promise<void> {
+  const database = db();
+  const unsent = await database.updates
+    .where("noteId")
+    .equals(local.noteId)
+    .filter((update) => update.pushed === 0 && !!update.iv && update.keyEpoch === local.keyEpoch)
+    .count();
+  if (unsent === 0) return;
+  const kept = await getMeta<LeftKeys>(META.leftKeys, {});
+  await setMeta(META.leftKeys, {
+    ...kept,
+    [local.noteId]: { ...kept[local.noteId], [local.keyEpoch]: local.wrappedKey! },
+  });
+}
+
+/** See META.leftKeys. */
+export type LeftKeys = Record<string, Record<number, NonNullable<Note["wrappedKey"]>>>;

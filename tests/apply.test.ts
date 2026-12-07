@@ -123,6 +123,22 @@ describe("a file stays the note's it was made for", () => {
     expect(await db().attachments.get("f1")).toBeUndefined();
   });
 
+  test("nor once said plain under its locked note first, then deleted", async () => {
+    await db().notes.put(note("n1", { locked: true, keyEpoch: 1 }));
+    await db().attachments.put(locked());
+    await applyBatch(
+      batch({
+        attachments: [
+          file("f1", { locked: false, seq: 3 }),
+          file("f1", { locked: false, deletedAt: 5, seq: 4 }),
+          file("f1", { noteId: "n2", locked: false, seq: 5 }),
+        ] as never,
+        cursor: 5,
+      }),
+    );
+    expect(await db().attachments.get("f1")).toBeUndefined();
+  });
+
   test("a row for its own note is taken as ever: plain once that note is unlocked; a file never seen here, or a plain one deleted, as it comes", async () => {
     await db().attachments.put(locked());
     await applyBatch(batch({ attachments: [file("f1", { locked: false, seq: 3 })] as never }));

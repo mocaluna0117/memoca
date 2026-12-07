@@ -19,6 +19,7 @@ import { onOutboxChanged } from "./signal";
 import { editsOutOfOutbox, enqueue } from "./outbox";
 import { tellPeers } from "./peers";
 import { sealingNotes, sealingSince } from "./sealing-hold";
+import type { LeftKeys } from "./apply";
 import {
   applyRemote,
   flushAll,
@@ -1739,6 +1740,57 @@ export class SyncEngine {
    * `kept` are the note's edits not sent and not queued. Whether its refused
    * ones wait for the vault to be opened.
    */
+  /**
+   * Opens a note's edits sealed under epochs it has left, with the keys kept
+   * of those (META.leftKeys), and stores them plain in their place for
+   * rebaseNote to seal again: their localIds. "wait" while the vault is
+   * closed. A kept key no edit needs any more is let go of.
+   */
+  private async openUnderLeftKeys(
+    noteId: string,
+    refused: LocalUpdate[],
+  ): Promise<Set<string | number> | "wait"> {
+    const all = await getMeta<LeftKeys>(META.leftKeys, {});
+    const kept = all[noteId];
+    const opened = new Set<string | number>();
+    if (!kept) return opened;
+    const sealed = refused.filter((update) => update.iv && kept[update.keyEpoch]);
+    if (sealed.length > 0) {
+      if (!vault.isUnlocked) return "wait";
+      const database = db();
+      for (const update of sealed) {
+        try {
+          const key = await vault.noteKey(noteId, update.keyEpoch, kept[update.keyEpoch]!);
+          const plain = await open(
+            key,
+            new Uint8Array(update.data),
+            new Uint8Array(update.iv!),
+            ctx.yjsUpdate(noteId, update.keyEpoch),
+          );
+          await database.updates.put({ ...update, data: plain, iv: undefined });
+          opened.add(update.localId!);
+        } catch {
+          // Not opened: goes, as it did before.
+        }
+      }
+    }
+    // Kept only while an edit of this device is still sealed under it.
+    const database = db();
+    const still = await database.updates
+      .where("noteId")
+      .equals(noteId)
+      .filter((update) => update.pushed === 0 && !!update.iv && !opened.has(update.localId!))
+      .toArray();
+    const needed = Object.entries(kept).filter(([epoch]) =>
+      still.some((update) => update.keyEpoch === Number(epoch)),
+    );
+    const rest = { ...all };
+    if (needed.length > 0) rest[noteId] = Object.fromEntries(needed);
+    else delete rest[noteId];
+    await setMeta(META.leftKeys, rest);
+    return opened;
+  }
+
   private async rebaseNote(noteId: string, kept: LocalUpdate[]): Promise<boolean> {
     const database = db();
     const note = await database.notes.get(noteId);
@@ -1750,11 +1802,20 @@ export class SyncEngine {
     const refused = kept.filter(
       (update) => update.keyEpoch !== note.keyEpoch || (note.locked && !update.iv),
     );
+    // One sealed under a key the note has left, kept here (sync/apply
+    // keepLeftKey): opened with it, to go again under the note's new one;
+    // with the vault closed, it waits for it to be opened.
+    const opened = await this.openUnderLeftKeys(noteId, refused);
+    if (opened === "wait") return true;
     // One sealed under the key the note has left cannot be read with the one
     // it has now (hydrate fails on it), and goes.
-    const sealed = refused.filter((update) => update.iv).map((update) => update.localId!);
+    const sealed = refused
+      .filter((update) => update.iv && !opened.has(update.localId!))
+      .map((update) => update.localId!);
     if (sealed.length > 0) await database.updates.bulkDelete(sealed);
-    const plain = new Set(refused.filter((update) => !update.iv).map((update) => update.localId!));
+    const plain = new Set(
+      refused.filter((update) => !update.iv || opened.has(update.localId!)).map((update) => update.localId!),
+    );
     if (plain.size === 0) return false;
     if (note.locked && (!note.wrappedKey || !vault.isUnlocked)) return true; // Retried after unlock.
 

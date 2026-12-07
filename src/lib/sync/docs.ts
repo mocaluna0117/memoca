@@ -214,6 +214,10 @@ async function hydrate(
       continue;
     }
     const own = update.pushed === 0;
+    // This device's own, sealed under an epoch the note has left (locked
+    // again elsewhere): kept to be opened with that epoch's key and sent
+    // again under the new one (sync/engine rebaseNote), read once it is.
+    if (own && update.iv && locked && update.keyEpoch !== note!.keyEpoch) continue;
     await applyOne("update", update.data, update.iv, update.keyEpoch, {
       own,
       beforeLock: update.beforeLock,
