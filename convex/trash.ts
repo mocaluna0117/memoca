@@ -363,8 +363,9 @@ async function purgeTargets(
       .unique();
     const asker = seen?.[noteId];
     if (!note || note.purged) continue;
-    if (seen && !asker) {
-      // Asked as a merge asks, with nothing said of it: not known to be safe to purge.
+    if (seen && (!asker || !noteId.startsWith(QUICK_TAB_PREFIX))) {
+      // Asked as a merge asks, with nothing said of it, or not a quick note's
+      // tab (only those are put into another): not known to be safe to purge.
       kept.push(noteId);
       continue;
     }
@@ -394,6 +395,9 @@ type Seen = { through: number; deviceId: string };
  */
 const WRITTEN_PROBE = 20;
 
+/** A quick note's tab, the only kind of note put into another (src/lib/quick/todo-id). */
+const QUICK_TAB_PREFIX = "quick-tab-";
+
 /**
  * Whether a device other than the one asking wrote in a note past what it
  * had: one of its edits after `through`, or a snapshot past it (the edits
@@ -401,13 +405,20 @@ const WRITTEN_PROBE = 20;
  */
 async function writtenSince(ctx: MutationCtx, note: Doc<"notes">, asker: Seen): Promise<boolean> {
   if (note.snapshotSeq > asker.through) return true;
-  const later = await ctx.db
+  const later = ctx.db
     .query("noteUpdates")
     .withIndex("by_note_seq", (q) =>
       q.eq("userId", note.userId).eq("noteId", note.noteId).gt("seq", asker.through),
-    )
-    .take(WRITTEN_PROBE);
-  return later.length >= WRITTEN_PROBE || later.some((row) => row.deviceId !== asker.deviceId);
+    );
+  // Row by row, stopping at the first another device wrote: each may be
+  // large. One read near the limit is taken as written in: kept, never lost.
+  let read = 0;
+  for await (const row of later) {
+    if (row.deviceId !== asker.deviceId) return true;
+    read += 1;
+    if (read >= WRITTEN_PROBE || (await nearLimit(ctx))) return true;
+  }
+  return false;
 }
 
 const purgeArgs = {
