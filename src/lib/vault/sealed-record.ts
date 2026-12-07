@@ -122,6 +122,24 @@ export async function sealedFilesIn(doc: Y.Doc, k: RecordKey): Promise<string[]>
   return found;
 }
 
+/**
+ * The files the note's record says, sealed, are its own: only entries that
+ * open as this note's. One that does not open says nothing (what
+ * {@link sealedFilesIn} counts as the note's, to keep from copying, is no
+ * word to give leave by).
+ */
+export async function sealedFilesSaid(doc: Y.Doc, k: RecordKey): Promise<string[]> {
+  const entries: [string, unknown][] = [];
+  record(doc).forEach((value, key) => {
+    if (key.startsWith(FILE)) entries.push([key, value]);
+  });
+  const found: string[] = [];
+  for (const [entry, value] of entries) {
+    if ((await openEntry(k, entry, value)) === k.noteId) found.push(entry.slice(FILE.length));
+  }
+  return found;
+}
+
 /** `file:` entries, sealed, to write with {@link addSealedFiles}. */
 export async function sealFiles(
   k: RecordKey,

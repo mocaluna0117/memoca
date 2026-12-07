@@ -29,7 +29,7 @@ export function PlainCopyQuestionBar({ question }: { question: PlainCopyQuestion
         {locked ? "別の" : ""}ロックしたメモのファイル {names.join("、")}
         {more} が、このメモに表示されています。
         {locked
-          ? "このメモ用に暗号化したコピーを保存しますか？"
+          ? "このメモ用に暗号化したコピーを保存しますか？このメモのロックを外すと、コピーも暗号化されなくなります。"
           : "金庫を閉じても見られるよう、このメモに暗号化しないコピーを保存しますか？"}
         自分で貼った覚えがなければ、保存しないでください。
       </span>

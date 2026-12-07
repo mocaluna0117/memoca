@@ -536,8 +536,14 @@ export async function unconfirmedFiles(
   const note = await db().notes.get(noteId);
   if (!note) return [];
   const ids = await withDetachedDoc(noteId, (doc) => attachmentRefs(doc));
+  // A locked note's own by its sealed record, whatever their rows say: never
+  // asked about, as they are never copied (planCopies).
+  const recordKey = note.locked && note.wrappedKey ? await recordKeyOf(note) : null;
+  const own = new Set(
+    recordKey ? await withDocFromStorage(noteId, (doc) => sealedFilesIn(doc, recordKey)) : [],
+  );
   const found: { attachmentId: string; name: string }[] = [];
-  for (const file of await foreignFiles(noteId, ids)) {
+  for (const file of await foreignFiles(noteId, ids, own)) {
     if (!("row" in file) || !file.row.locked) continue;
     const { row } = file;
     if (await plainCopyConsented(noteId, row.attachmentId, row.wrappedKey)) continue;

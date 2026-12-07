@@ -659,6 +659,13 @@ describe("a folder's unlock goes by each note's sealed record", () => {
 
     // Unlocked from that, what was written under the lock elsewhere would be written over.
     expect(await unlockNote(server.client, diary)).toEqual({ status: "skipped", reason: "behind" });
+    // Nor after something is typed in it here: a save is not that body.
+    const doc = await acquireDoc(diary);
+    doc.getMap("scratch").set("typed", 1);
+    await flushDoc(diary);
+    await releaseDoc(diary);
+    expect((await db().bodies.get(diary))!.keyEpoch).toBeLessThan(epoch);
+    expect(await unlockNote(server.client, diary)).toEqual({ status: "skipped", reason: "behind" });
     expect(unlocked(server)).toEqual([]);
     expect((await db().notes.get(diary))!.locked).toBe(true);
   });

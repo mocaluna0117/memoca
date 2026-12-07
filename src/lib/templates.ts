@@ -103,9 +103,10 @@ async function bodyCopy(noteId: string): Promise<(Y.XmlElement | Y.XmlText)[]> {
 /**
  * A locked template's own files, brought into a note by someone here
  * choosing it: the note may have copies of its own of them, as of a paste
- * from it (lib/vault/plain-consent). Only once all its sealed body is here:
- * until then what is here of it is what it was before its lock, which the
- * server could write; the note asks instead.
+ * from it (lib/vault/plain-consent). Its own by its sealed record, never
+ * by the files' rows, which are the server's to write. Only once all its
+ * sealed body is here: until then what is here of it is what it was before
+ * its lock, which the server could write. The note asks about the rest.
  */
 async function letTemplateFiles(noteId: string, templateId: string): Promise<void> {
   const template = await db().notes.get(templateId);
@@ -119,7 +120,7 @@ async function letTemplateFiles(noteId: string, templateId: string): Promise<voi
     return;
   }
   const refs = await withStoredDoc(templateId, attachmentRefs).catch(() => [] as string[]);
-  await consentToBroughtFrom(noteId, templateId, refs);
+  await consentToBroughtFrom(noteId, templateId, refs).catch(() => 0);
 }
 
 /** A template not on this device yet, its body still to arrive. */

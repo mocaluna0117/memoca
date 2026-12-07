@@ -388,8 +388,10 @@ async function write(handle: Handle, merged: Uint8Array): Promise<"stored" | "ke
   // put it back to before an advance the pull made meanwhile. The reading
   // (search/yomi) covered the text as it was: taken again when missing.
   const text = extractText(handle.doc);
+  // Nor is the key epoch it is under: a save is not the sealed body of a
+  // lock made elsewhere, and moved on by it, what is here would pass for
+  // that body (unlocking, templates) and it would never be fetched.
   const body = {
-    keyEpoch: note.keyEpoch,
     text: note.locked ? null : text,
     links: note.locked ? [] : linkTargets(handle.doc),
     reading: undefined,
@@ -397,7 +399,12 @@ async function write(handle: Handle, merged: Uint8Array): Promise<"stored" | "ke
   };
   await database.transaction("rw", database.bodies, async () => {
     if ((await database.bodies.update(handle.noteId, body)) === 0) {
-      await database.bodies.put({ noteId: handle.noteId, throughSeq: 0, ...body });
+      await database.bodies.put({
+        noteId: handle.noteId,
+        throughSeq: 0,
+        keyEpoch: note.keyEpoch,
+        ...body,
+      });
     }
   });
 

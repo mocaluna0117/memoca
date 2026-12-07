@@ -108,9 +108,10 @@ export async function consentToBrought(noteId: string, brought: string[]): Promi
 /**
  * Lets a note have copies of its own of the files brought into it from a
  * locked note someone here chose (a template applied, say, or the note a
- * paste was copied from): those that note owns, which its own content,
- * only the vault can write, holds. Not one it merely shows: the server can
- * make a note show any file. Returns how many were let.
+ * paste was copied from): those that note's sealed record says are its own,
+ * which only the vault can write. Not one it merely shows, nor one whose row
+ * names it: the server can make a note show any file, and write any row.
+ * Nothing with the vault closed. Returns how many were let.
  */
 export async function consentToBroughtFrom(
   noteId: string,
@@ -121,9 +122,20 @@ export async function consentToBroughtFrom(
   const database = db();
   const source = await database.notes.get(sourceId);
   if (!source?.locked || source.purged) return 0;
+  const [{ recordKeyOf, sealedFilesSaid }, { withDocFromStorage }] = await Promise.all([
+    import("@/lib/vault/sealed-record"),
+    import("@/lib/sync/docs"),
+  ]);
+  let said: Set<string>;
+  try {
+    const recordKey = await recordKeyOf(source);
+    said = new Set(await withDocFromStorage(sourceId, (doc) => sealedFilesSaid(doc, recordKey)));
+  } catch {
+    return 0;
+  }
   const rows = await database.attachments.bulkGet([...new Set(brought)]);
   const own = rows.flatMap((row) =>
-    row && row.noteId === sourceId && row.deletedAt === null ? [row.attachmentId] : [],
+    row && said.has(row.attachmentId) && row.deletedAt === null ? [row.attachmentId] : [],
   );
   await consentToPlainCopies(noteId, own);
   return own.length;

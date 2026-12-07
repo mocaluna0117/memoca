@@ -14,11 +14,12 @@ import {
   relockCopies,
   unconfirmedFiles,
 } from "@/lib/media/relock-copies";
-import { acquireDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
+import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
 import { createFolder, createNote } from "@/lib/sync/mutations";
 import { FRAGMENT, attachmentRefs } from "@/lib/sync/ydoc";
 import { plainCopiedFiles, repairLocks } from "@/lib/vault/reconcile";
 import { consentToPlainCopies, plainCopyConsented, refsIn } from "@/lib/vault/plain-consent";
+import { addSealedFiles, recordKeyOf, sealFiles } from "@/lib/vault/sealed-record";
 import type { Attachment, Note } from "@/lib/types";
 import { fakeConvex } from "./helpers/fake-convex";
 import { FAST_ARGON, seedInbox, zero } from "./helpers/seed";
@@ -347,10 +348,19 @@ describe("giving a note that is not locked its own copy of an encrypted file", (
   test("a locked note showing another locked note's file nobody here brought asks too, and copies once said yes", async () => {
     const other = await lockedNote();
     await sealedFile("docx", "a", { mime: "application/msword", name: "契約.doc" });
-    await writeBody(other, [refFor("docx")]);
+    // And one its sealed record says is its own, its row pointed at the other note: never asked about.
+    await sealedFile("mine", "a", { name: "自分の.webp" });
+    const doc = await acquireDoc(other);
+    addSealedFiles(
+      doc,
+      await sealFiles(await recordKeyOf((await db().notes.get(other))!), ["mine"]),
+    );
+    await flushDoc(other);
+    await releaseDoc(other);
+    await writeBody(other, [refFor("docx"), refFor("mine")]);
     expect(await relockCopies(server.client, other)).toEqual({ ...NONE, unconfirmed: 1 });
     expect(fetch).not.toHaveBeenCalled();
-    expect(await refsOf(other)).toEqual(["docx"]);
+    expect(await refsOf(other)).toEqual(["docx", "mine"]);
     // Any type: a locked note holds what a plain one cannot.
     expect(await unconfirmedFiles(other)).toEqual([{ attachmentId: "docx", name: "契約.doc" }]);
 

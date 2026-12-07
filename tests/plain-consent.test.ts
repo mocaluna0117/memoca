@@ -5,9 +5,10 @@ import { prepareVault, vault } from "@/lib/crypto/vault";
 import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { acquireDoc, flushDoc, releaseDoc } from "@/lib/sync/docs";
-import { createNote } from "@/lib/sync/mutations";
+import { createFolder, createNote } from "@/lib/sync/mutations";
 import { FRAGMENT } from "@/lib/sync/ydoc";
 import { lockNote } from "@/lib/vault/actions";
+import { addSealedFiles, recordKeyOf, sealFiles } from "@/lib/vault/sealed-record";
 import { watchCarriedFiles } from "@/components/editor/carried-files";
 import {
   CARRIED_MS,
@@ -159,9 +160,23 @@ async function fileOf(attachmentId: string, noteId: string) {
   });
 }
 
+/** A note locked from the start, with a real key, whose sealed record says these files are its own. */
+async function lockedWith(files: string[]): Promise<string> {
+  const folderId = await createFolder({ parentId: null, name: "金庫" });
+  await db().folders.update(folderId, { locked: true });
+  const noteId = await createNote({ folderId, title: "日記" });
+  const recordKey = await recordKeyOf((await db().notes.get(noteId))!);
+  const sealed = await sealFiles(recordKey, files);
+  const doc = await acquireDoc(noteId);
+  addSealedFiles(doc, sealed);
+  await flushDoc(noteId);
+  await releaseDoc(noteId);
+  return noteId;
+}
+
 async function twoNotes() {
-  const diary = await createNote({ folderId: null, title: "日記" });
-  await db().notes.update(diary, { locked: true });
+  (await prepareVault("correct horse battery staple", FAST_ARGON)).adopt();
+  const diary = await lockedWith(["passport"]);
   const shopping = await createNote({ folderId: null, title: "買い物" });
   await fileOf("passport", diary);
   return { diary, shopping };
@@ -172,6 +187,23 @@ test("a file brought from the locked note it belongs to, copied there a moment a
   await noteCopiedFrom(diary);
   expect(await consentToBrought(shopping, ["passport", "passport"])).toBe(1);
   expect(await plainCopyConsented(shopping, "passport")).toBe(true);
+});
+
+test("not one whose row names the locked note but its sealed record does not: the row is the server's to write", async () => {
+  const { diary, shopping } = await twoNotes();
+  // Another locked note's file, its row pointed at the diary.
+  await fileOf("visa", diary);
+  await noteCopiedFrom(diary);
+  expect(await consentToBrought(shopping, ["visa", "passport"])).toBe(1);
+  expect(await plainCopyConsented(shopping, "visa")).toBe(false);
+  expect(await plainCopyConsented(shopping, "passport")).toBe(true);
+});
+
+test("nothing with the vault closed: the record cannot be read", async () => {
+  const { diary, shopping } = await twoNotes();
+  await noteCopiedFrom(diary);
+  vault.lock();
+  expect(await consentToBrought(shopping, ["passport"])).toBe(0);
 });
 
 test("not one copied in a note that only shows it, as one the server made it show", async () => {
