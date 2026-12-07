@@ -62,7 +62,9 @@ import { attachmentRefs, extractText } from "@/lib/sync/ydoc";
  * was closed opens it again (lib/quick/closed): put together, nothing is
  * in neither place. A tab's images stay its note's files, which the server
  * keeps while a note shows them (convex/trash.ts purgeNote), as the tab
- * shown now does. What is added counts as written here
+ * shown now does: once what was added is on the server (step 3), it keeps
+ * them until that tab has said which it shows, so that deleting the tab at
+ * once takes none of them. What is added counts as written here
  * (lib/quick/written-here): the person put it there, and it is shown to
  * them as it is.
  *

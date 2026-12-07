@@ -532,8 +532,9 @@ export function showTab(userKey: string, tabId: string): Promise<QuickTabs> {
 export async function closeTab(userKey: string, tabId: string): Promise<QuickTabs> {
   // Its note to the trash, out of sight, on every device: closed there too.
   // First, so that it is never shown meanwhile as another device's tab with
-  // something in it. Not deleted for good at once: what was saved from it
-  // may still be telling the server of the files it uses (trash.ts purgeNote).
+  // something in it. Not deleted for good here: what was saved from it may
+  // still be telling the server of the files it uses (trash.ts purgeNote);
+  // a merge deletes it once that is safe (lib/quick/merge).
   // Marked with what it holds, so that what another device writes in it
   // after this, not seen here, opens it again (lib/quick/closed).
   if (isQuickTab(tabId) && (await db().notes.get(tabId))) {

@@ -258,6 +258,99 @@ describe("purging a note whose words went into another (a quick note tab put int
     });
   });
 
+  describe("a file of the tab, shown now by the one it went into", () => {
+    /** The tab n1 with a file of its own, its edits written; then put into n2 (written in, on the server), and trashed. */
+    async function merged(t: ReturnType<typeof setup>, as: Awaited<ReturnType<typeof signedIn>>) {
+      await as.mutation(api.sync.push, { deviceId: "device-1", ops: [noteOp("c", "n1"), noteOp("c2", "n2")] });
+      await as.mutation(api.sync.push, { deviceId: "device-1", ops: [update("u1", "n1")] });
+      await t.run(async (ctx) => {
+        const user = (await ctx.db.query("users").first())!;
+        const storageId = await ctx.storage.store(new Blob([new Uint8Array(10)]));
+        await ctx.db.insert("attachments", {
+          userId: user._id,
+          attachmentId: "photo",
+          noteId: "n1",
+          status: "committed",
+          storageId,
+          reservedBytes: 0,
+          bytes: 10,
+          mime: "image/webp",
+          name: "photo.webp",
+          locked: false,
+          width: 1,
+          height: 1,
+          unreferencedAt: null,
+          deletedAt: null,
+          expiresAt: null,
+          seq: 1,
+          createdAt: 0,
+        });
+      });
+      // Every note's files told, as they were before the merge.
+      for (const noteId of ["n1", "n2"]) {
+        const note = await t.run(async (ctx) =>
+          (await ctx.db.query("notes").collect()).find((n) => n.noteId === noteId)!,
+        );
+        await as.mutation(api.attachments.reportRefs, {
+          noteId,
+          throughSeq: note.lastUpdateSeq,
+          refs: noteId === "n1" ? ["photo"] : [],
+        });
+      }
+      // Put into n2: its edit on the server, its files not told yet.
+      await as.mutation(api.sync.push, { deviceId: "device-1", ops: [update("u2", "n2")] });
+      const through = (await as.query(api.sync.pull, { since: 0 }))!.updates.find(
+        (u) => u.noteId === "n1",
+      )!.seq;
+      await as.mutation(api.sync.push, {
+        deviceId: "device-1",
+        ops: [trashNote("tr", "n1", 3000, stamp(3000))],
+      });
+      return through;
+    }
+
+    const photo = (t: ReturnType<typeof setup>) =>
+      t.run(async (ctx) =>
+        (await ctx.db.query("attachments").collect()).find((a) => a.attachmentId === "photo")!,
+      );
+    const purge = (as: Awaited<ReturnType<typeof signedIn>>, through: number) =>
+      as.mutation(api.trash.purge, {
+        folderIds: [],
+        noteIds: ["n1"],
+        trashedAt: { n1: stamp(3000) },
+        seen: { n1: { through, deviceId: "device-1" } },
+      });
+
+    test("the one it went into not told yet: the file stays", async () => {
+      const t = setup();
+      const as = await signedIn(t);
+      const through = await merged(t, as);
+      await purge(as, through);
+      expect(await purged(t)).toBe(true);
+      const file = await photo(t);
+      expect(file.deletedAt).toBeNull();
+      expect(file.storageId).not.toBeNull();
+    });
+
+    test("the one it went into told it shows it: the file stays, in use", async () => {
+      const t = setup();
+      const as = await signedIn(t);
+      const through = await merged(t, as);
+      const n2 = await t.run(async (ctx) =>
+        (await ctx.db.query("notes").collect()).find((n) => n.noteId === "n2")!,
+      );
+      await as.mutation(api.attachments.reportRefs, {
+        noteId: "n2",
+        throughSeq: n2.lastUpdateSeq,
+        refs: ["photo"],
+      });
+      await purge(as, through);
+      const file = await photo(t);
+      expect(file.deletedAt).toBeNull();
+      expect(file.unreferencedAt).toBeNull();
+    });
+  });
+
   test("asked without it, as older clients do: purged as before, whoever wrote in it", async () => {
     const t = setup();
     const as = await signedIn(t);
