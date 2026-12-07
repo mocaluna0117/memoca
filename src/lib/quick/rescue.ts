@@ -9,11 +9,10 @@ import { copiedBlob } from "@/lib/media/blob-copy";
 import { idFromRef } from "@/lib/media/ref";
 import { appendQuickBody, quickKey, replaceImageUrls } from "@/lib/quick/body";
 import { newTabId } from "@/lib/quick/draft";
-import { contentOf, markClosed, sameContent } from "@/lib/quick/closed";
+import { contentOf, sameContent } from "@/lib/quick/closed";
 import { type RescueStash, heldNow, rescueKey } from "@/lib/quick/rescue-stash";
 import { makeTabNote, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { acquireDoc, flushDoc, releaseDoc } from "@/lib/sync/docs";
-import { setNoteTrashed } from "@/lib/sync/mutations";
 import { attachmentRefs, extractText } from "@/lib/sync/ydoc";
 
 /**
@@ -235,17 +234,6 @@ async function rescue(first: RescueStash, token: string): Promise<string | null>
       all.destroy();
     }
     await keep(() => ({ written: true }));
-  }
-
-  // One closed here goes to the trash, as it was left: marked so, as a tab
-  // closed there is. Taken up again, not a second time.
-  if (stash.closedHere) {
-    const made = await db().notes.get(tabId);
-    if (made && !made.purged && made.deletedAt === null) {
-      await keep(() => ({}));
-      await setNoteTrashed(tabId, true);
-      await markClosed(tabId);
-    }
   }
 
   // Its old files let go of only while this window still held it.

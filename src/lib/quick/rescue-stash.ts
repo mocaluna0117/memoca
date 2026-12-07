@@ -4,7 +4,7 @@ import { uuidv7 } from "uuidv7";
 import * as Y from "yjs";
 import { db, getMeta, setMeta } from "@/lib/db";
 import { META, deviceId } from "@/lib/db/meta";
-import { type TabContent, closedHereAsIs, contentOf, sameContent } from "@/lib/quick/closed";
+import { type TabContent, closedHereAsIs } from "@/lib/quick/closed";
 import { isQuickTab } from "@/lib/quick/todo-id";
 import { openDoc } from "@/lib/sync/docs";
 import type { Stamp } from "@/lib/types";
@@ -46,11 +46,6 @@ export type RescueStash = {
    * server had that or not.
    */
   copied?: TabContent;
-  /**
-   * Closed here (in the trash, by this device's mark): made a tab of its own
-   * in the trash, as the person here left it, not among the tabs.
-   */
-  closedHere?: boolean;
 };
 
 /**
@@ -142,24 +137,23 @@ export async function stashUnsent(noteId: string, purgedFor: string | undefined)
   if (!snapshot && updates.length === 0) return false;
   // A tab is never locked: sealed parts are not a tab's to keep.
   if (snapshot?.iv || rows.some((row) => row.iv)) return false;
+  // Closed here, and nothing written in it since: let go of by the person
+  // here (saved to a note, or thrown away), not to come back as a tab of
+  // its own. One put into another here is kept all the same, for what
+  // another window stores yet: told against what was copied once that
+  // settles.
   const note = await database.notes.get(noteId);
-  let closedHere = false;
-  const doc = new Y.Doc();
-  try {
-    if (snapshot) Y.applyUpdate(doc, snapshot.data);
-    for (const update of updates) Y.applyUpdate(doc, update.data);
-    if (mine?.content) {
-      if (sameContent(mine.content, contentOf(doc))) return false;
-    } else if (note) {
-      // Closed here, and nothing written in it since: let go of by the
-      // person here, so what was not sent of it is kept in the trash, as
-      // they left it, not among the tabs.
-      closedHere = closedHereAsIs(doc, note, await deviceId());
+  if (note && !mine) {
+    const doc = new Y.Doc();
+    try {
+      if (snapshot) Y.applyUpdate(doc, snapshot.data);
+      for (const update of updates) Y.applyUpdate(doc, update.data);
+      if (closedHereAsIs(doc, note, await deviceId())) return false;
+    } catch {
+      // Not read: kept, as ever.
+    } finally {
+      doc.destroy();
     }
-  } catch {
-    // Not read: kept, as ever.
-  } finally {
-    doc.destroy();
   }
   const stash: RescueStash = {
     noteId,
@@ -167,7 +161,6 @@ export async function stashUnsent(noteId: string, purgedFor: string | undefined)
     updates,
     at: Date.now(),
     ...(mine?.content ? { copied: mine.content } : {}),
-    ...(closedHere ? { closedHere: true } : {}),
   };
   await setMeta(rescueKey(noteId), stash);
   return true;
