@@ -98,3 +98,9 @@ test("a template that is not locked lets nothing: its files are plain, or anothe
   await applyTemplate("target", "tpl", { withTitle: false });
   expect(await plainCopyConsented("target", "own")).toBe(false);
 });
+
+test("a locked template whose sealed body is not here yet lets nothing: what is here is from before its lock", async () => {
+  await db().notes.update("tpl", { locked: true, keyEpoch: 1 });
+  await applyTemplate("target", "tpl", { withTitle: false }).catch(() => {});
+  expect(await plainCopyConsented("target", "own")).toBe(false);
+});
