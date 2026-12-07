@@ -370,6 +370,18 @@ async function planCopies(
         outcome.pending += 1;
         continue;
       }
+      // Another locked note's file, into this one: decrypted for it only as
+      // someone here said, as for a plain copy (see plain-consent). The
+      // reference may be one the server wrote into a plain note before it
+      // was locked: a copy would be this note's own, and go back to
+      // plaintext with it. Without that, it stays the other note's.
+      if (
+        !plain &&
+        row.locked &&
+        !(await plainCopyConsented(noteId, row.attachmentId, row.wrappedKey))
+      ) {
+        continue;
+      }
       const leave = (why: "pending" | "tooLarge") => {
         outcome[why] += 1;
         if (!row.locked) outcome.readable += 1;

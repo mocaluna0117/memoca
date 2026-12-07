@@ -26,6 +26,7 @@ import { FRAGMENT, attachmentRefs } from "@/lib/sync/ydoc";
 import { lockNote, unlockNote } from "@/lib/vault/actions";
 import { lockFolder } from "@/lib/vault/cascade";
 import { relockCopiedFiles, repairLocks } from "@/lib/vault/reconcile";
+import { consentToPlainCopies } from "@/lib/vault/plain-consent";
 import { recordKeyOf, sealedFilesIn } from "@/lib/vault/sealed-record";
 import type { Attachment, Note } from "@/lib/types";
 import { fakeConvex } from "./helpers/fake-convex";
@@ -407,12 +408,27 @@ describe("giving a locked note its own copies", () => {
     expect(await refsOf(secret)).toEqual(["fromA"]);
   });
 
+  test("another locked note's file is not copied in without the person having brought it", async () => {
+    // The reference may be one the server wrote, into a note not locked then.
+    await db().notes.put(note("c", { locked: true }));
+    await db().attachments.put(file("passport", "c", { locked: true }));
+    const other = await lockedNote();
+    await writeBody(other, [refFor("passport")]);
+    await relockCopies(server.client, other);
+    expect(server.callsTo("attachments:urls")).toHaveLength(0);
+    expect(await db().pendingUploads.count()).toBe(0);
+    // Still the other note's: shown from there, never turned back with this one.
+    expect(await refsOf(other)).toEqual(["passport"]);
+  });
+
   test("a file only the vault can describe is held to the looser limit until it is read", async () => {
     // Another locked note's video: no type or name until it is opened.
     await db().notes.put(note("c", { locked: true }));
     await db().attachments.put(file("video", "c", { locked: true, mime: null, name: null, bytes: 10_000 }));
     const other = await lockedNote();
     await writeBody(other, [refFor("video")]);
+    // Brought here from that note by the person (see plain-consent).
+    await consentToPlainCopies(other, ["video"]);
     const outcome = await relockCopies(server.client, other, {
       allowance: {
         quotaBytes: 1_000_000,
