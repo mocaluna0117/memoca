@@ -433,6 +433,8 @@ export async function mergeTabs(
   const closed: string[] = [];
   const kept: string[] = [];
   const asked: Record<string, OwnPurge> = {};
+  /** Each tab closed to be deleted, as it was once closed: written in since, it is not. */
+  const closedAs = new Map<string, Y.Snapshot | null>();
   for (const { id, state, through } of copies) {
     // Changed since it was copied: left open, all of it still its own.
     if (!same(state, await stateOf(id))) {
@@ -451,17 +453,30 @@ export async function mergeTabs(
     } else if (!note.purged && note.deletedAt !== null) {
       closed.push(id);
       asked[id] = { through, trashedAt: note.ts.trash, at: Date.now() };
+      closedAs.set(id, await stateOf(id));
     } else {
       kept.push(id);
     }
   }
 
-  if (Object.keys(asked).length > 0) {
+  // Written in since it was closed (in another window of this device, say):
+  // not deleted, back among the tabs below with those written in elsewhere.
+  const changed: string[] = [];
+  for (const id of Object.keys(asked)) {
+    if (!same(closedAs.get(id) ?? null, await stateOf(id))) {
+      changed.push(id);
+      delete asked[id];
+    }
+  }
+
+  if (Object.keys(asked).length > 0 || changed.length > 0) {
     // Kept first: as the deletion comes back, this device does not keep
     // what it holds of them as tabs of their own (lib/quick/rescue-stash).
     await changeOwnPurges((own) => ({ ...own, ...asked }));
-    const written = await askPurge(client, asked).catch(() => [] as string[]);
+    const written =
+      Object.keys(asked).length > 0 ? await askPurge(client, asked).catch(() => [] as string[]) : [];
     await forgetOwnPurges(written);
+    written.push(...changed);
     // Written in elsewhere, or out of the trash: back among the tabs, after
     // those it came after (one not among this device's, only out of the trash).
     for (const id of written) {

@@ -74,6 +74,8 @@ const h = vi.hoisted(() => ({
     _: args,
   }),
   closeFails: new Map<string, "before" | "after">(),
+  /** Run once a tab is closed (another window writing in it, say). */
+  afterClose: null as null | ((tabId: string) => Promise<void>),
 }));
 vi.mock("@/lib/quick/draft", async (original) => {
   const real = await original<typeof import("@/lib/quick/draft")>();
@@ -90,6 +92,9 @@ vi.mock("@/lib/quick/draft", async (original) => {
       if (fails === "before") throw new Error("closing failed");
       const tabs = await real.closeTab(userKey, tabId);
       if (fails === "after") throw new Error("closing failed");
+      const run = h.afterClose;
+      h.afterClose = null;
+      if (run) await run(tabId);
       return tabs;
     },
   };
@@ -118,6 +123,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   ahead = 0;
   h.meanwhile = null;
+  h.afterClose = null;
   h.serverUp = true;
   h.racing = false;
   h.purge = DEFAULT_PURGE;
@@ -426,6 +432,32 @@ describe("quick note tabs put together", () => {
     expect(result).toEqual({ kind: "merged", into, closed: [], kept: [first] });
     expect(await trashed(first)).toBe(false);
     expect(purges()).toHaveLength(0);
+  });
+
+  test("a tab written in once closed, before its deletion is asked (another window of this device): not deleted, put back", async () => {
+    const into = (await loadTabs(ME)).active;
+    await tab(["買うもの"], [], into);
+    const first = await tab(["牛乳"]);
+    const second = await tab(["卵"]);
+    later();
+    // As the second is closed, another window writes in the first, closed already.
+    h.afterClose = async (closed) => {
+      if (closed !== first) return;
+      h.afterClose = async (other) => {
+        if (other !== second) return;
+        const doc = await acquireDoc(first);
+        appendParagraphs(doc, ["別の窓で書いた"]);
+        await flushDoc(first);
+        await releaseDoc(first);
+      };
+    };
+    const result = await mergeTabs(ME, into, [first, second]);
+    if (result.kind !== "merged") throw new Error(result.kind);
+    expect(result.kept).toEqual([first]);
+    expect(result.closed).toEqual([second]);
+    expect(purges()[0]!.noteIds).toEqual([second]);
+    expect(await trashed(first)).toBe(false);
+    expect(await withDetachedDoc(first, extractText)).toContain("別の窓で書いた");
   });
 
   test("a tab that could not be closed is left, and not deleted; one closed though it said otherwise is", async () => {
