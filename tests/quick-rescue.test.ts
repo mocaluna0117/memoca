@@ -527,9 +527,11 @@ describe("the sync engine", () => {
       purgeOf(id, "merge"),
     );
     // Made once nothing has been written in it for a moment.
-    await vi.waitFor(async () => expect(await otherTabs(id)).toHaveLength(1), WAIT);
-    const made = await otherTabs(id);
-    expect(await withDetachedDoc(made[0]!.noteId, extractText)).toContain("オフラインで書いた");
+    await vi.waitFor(async () => {
+      const made = await otherTabs(id);
+      expect(made).toHaveLength(1);
+      expect(await withDetachedDoc(made[0]!.noteId, extractText)).toContain("オフラインで書いた");
+    }, WAIT);
   }, 20_000);
 
   test("a file of a tab deleted so, refused as it went up: sent again while the tab may yet be kept, let go of otherwise", async () => {

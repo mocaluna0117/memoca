@@ -177,7 +177,7 @@ describe("purging a note whose words went into another (a quick note tab put int
       trashedAt: { n1: stamp(3000) },
       seen: { n1: { through, deviceId: "device-1" } },
     });
-    const pulled = (await as.query(api.sync.pull, { since: 0 }))!;
+    const pulled = (await as.query(api.sync.pull, { since: 0, mergeAware: true }))!;
     expect(pulled.notes.find((n) => n.noteId === "n1")).toMatchObject({
       purged: true,
       purgedFor: "merge",
@@ -256,6 +256,125 @@ describe("purging a note whose words went into another (a quick note tab put int
     expect(Object.fromEntries(notes.map((n) => [n.noteId, n.purged]))).toEqual({
       n1: true,
       n2: false,
+    });
+  });
+
+  describe("a client from before such tabs were kept (mergeAware left out)", () => {
+    /** n1 written in and trashed, a file of it on its way up, then purged so; n2 made after. */
+    async function mergedAway(t: ReturnType<typeof setup>, as: Awaited<ReturnType<typeof signedIn>>) {
+      const through = await writtenThenTrashed(as);
+      const storageId = await t.run(async (ctx) => {
+        const user = (await ctx.db.query("users").first())!;
+        const storageId = await ctx.storage.store(new Blob([new Uint8Array(10)]));
+        await ctx.db.insert("attachments", {
+          userId: user._id,
+          attachmentId: "on-its-way",
+          noteId: "n1",
+          status: "reserved",
+          storageId: null,
+          reservedBytes: 10,
+          bytes: 10,
+          mime: "image/webp",
+          name: "photo.webp",
+          locked: false,
+          width: 1,
+          height: 1,
+          unreferencedAt: null,
+          deletedAt: null,
+          expiresAt: Date.now() + DAY,
+          seq: 1,
+          createdAt: 0,
+        });
+        return storageId;
+      });
+      await as.mutation(api.trash.purge, {
+        folderIds: [],
+        noteIds: ["n1"],
+        trashedAt: { n1: stamp(3000) },
+        seen: { n1: { through, deviceId: "device-1" } },
+      });
+      await as.mutation(api.sync.push, { deviceId: "device-1", ops: [noteOp("c2", "n2")] });
+      const tomb = await t.run(async (ctx) =>
+        (await ctx.db.query("notes").collect()).find((n) => n.noteId === "n1")!,
+      );
+      expect(tomb.purgedFor).toBe("merge");
+      return { tomb, storageId };
+    }
+
+    test("its pull is held just before the deletion, told it is caught up: asked again, the same", async () => {
+      const t = setup();
+      const as = await signedIn(t);
+      const { tomb } = await mergedAway(t, as);
+
+      const first = (await as.query(api.sync.pull, { since: 0, deviceId: "device-2" }))!;
+      expect(first.cursor).toBe(tomb.seq - 1);
+      expect(first.complete).toBe(true);
+      expect(first.notes.map((n) => n.noteId)).toEqual([]);
+      const again = (await as.query(api.sync.pull, { since: first.cursor, deviceId: "device-2" }))!;
+      expect(again.cursor).toBe(first.cursor);
+      expect(again.complete).toBe(true);
+      expect(again.notes).toEqual([]);
+
+      // A client that keeps such tabs: given the deletion, and what came after.
+      const aware = (await as.query(api.sync.pull, {
+        since: first.cursor,
+        deviceId: "device-2",
+        mergeAware: true,
+      }))!;
+      expect(aware.notes.map((n) => [n.noteId, n.purgedFor])).toEqual([
+        ["n1", "merge"],
+        ["n2", undefined],
+      ]);
+      expect(aware.complete).toBe(true);
+    });
+
+    test("an edit or a file it sends to the tab is thrown on (kept), not refused", async () => {
+      const t = setup();
+      const as = await signedIn(t);
+      const { storageId } = await mergedAway(t, as);
+      const commit = {
+        kind: "attachment.commit" as const,
+        opId: "commit",
+        attachmentId: "on-its-way",
+        storageId,
+      };
+
+      await expect(
+        as.mutation(api.sync.push, { deviceId: "device-2", ops: [update("late", "n1")] }),
+      ).rejects.toThrow(/UPDATE_APP/);
+      await expect(
+        as.mutation(api.sync.push, { deviceId: "device-2", ops: [commit] }),
+      ).rejects.toThrow(/UPDATE_APP/);
+      // Nothing else of its is held up: its edits to other notes go through.
+      const other = await as.mutation(api.sync.push, {
+        deviceId: "device-2",
+        ops: [update("other", "n2")],
+      });
+      expect(other.results[0]!.status).toBe("ok");
+
+      const aware = await as.mutation(api.sync.push, {
+        deviceId: "device-2",
+        ops: [update("late", "n1"), commit],
+        mergeAware: true,
+      });
+      expect(aware.results.map((r) => (r.status === "rejected" ? r.reason : r.status))).toEqual([
+        "purged",
+        "unknownAttachment",
+      ]);
+    });
+
+    test("a tab deleted for good otherwise (emptied from the trash): as before", async () => {
+      const t = setup();
+      const as = await signedIn(t);
+      await writtenThenTrashed(as);
+      await as.mutation(api.trash.purge, { folderIds: [], noteIds: ["n1"] });
+      const result = await as.mutation(api.sync.push, {
+        deviceId: "device-2",
+        ops: [update("late", "n1")],
+      });
+      expect(result.results[0]).toMatchObject({ status: "rejected", reason: "purged" });
+      const pulled = (await as.query(api.sync.pull, { since: 0 }))!;
+      expect(pulled.notes.find((n) => n.noteId === "n1")?.purged).toBe(true);
     });
   });
 

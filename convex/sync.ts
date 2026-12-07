@@ -44,6 +44,12 @@ export const pull = query({
      * clients leave it out and get everything, as before.
      */
     deviceId: v.optional(v.string()),
+    /**
+     * Sent by clients that keep what was written in a quick note tab and
+     * not sent as it is deleted for good, put into another tab (see
+     * {@link heldForOlder}). Older clients leave it out.
+     */
+    mergeAware: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     // Returns null rather than throwing while the client is signed out or its
@@ -131,12 +137,19 @@ export const pull = query({
     }
     if (!Number.isFinite(cursor)) cursor = Math.max(maxSeen, since);
 
+    // An older client is held just before a quick note tab deleted for good
+    // as it was put into another (see heldForOlder).
+    const held = args.mergeAware ? undefined : heldForOlder(noteRows, cursor);
+    if (held !== undefined) cursor = Math.min(cursor, held);
+
     const upTo = <T extends { seq: number }>(rows: T[]) => rows.filter((r) => r.seq <= cursor);
 
     return {
       headSeq,
       cursor,
-      complete: cursor >= headSeq,
+      // Held, it is told it is caught up: told it is not, it asks again at
+      // once from the same place, and again, for ever.
+      complete: held !== undefined || cursor >= headSeq,
       serverTime: Date.now(),
       folders: upTo(folderRows).map(publicFolder),
       notes: upTo(noteRows).map(publicNote),
@@ -171,6 +184,35 @@ export const pull = query({
     };
   },
 });
+
+/**
+ * Where an older client is held in its pull, if it is: just before the
+ * first quick note tab deleted for good as it was put into another
+ * (src/lib/quick/merge), up to `cursor`. Such a client, taking the
+ * deletion in, lets go of what it wrote in the tab and had not sent, and
+ * drops it as the server refuses it; a client that knows of it keeps that
+ * as a tab of its own (src/lib/quick/rescue). Held, it takes in nothing
+ * past it, and what it sends to the tab waits (see {@link refuseOlder}),
+ * until it is loaded anew as a newer client, which it is offered.
+ */
+function heldForOlder(noteRows: Doc<"notes">[], cursor: number): number | undefined {
+  const first = noteRows.find((row) => row.seq <= cursor && row.purged && row.purgedFor === "merge");
+  return first ? first.seq - 1 : undefined;
+}
+
+/**
+ * Thrown on, for an older client (see {@link heldForOlder}), as it sends
+ * an edit or a file to a quick note tab deleted for good as it was put
+ * into another: refused, it would let go of it. Thrown on, it keeps it,
+ * and sets it aside after a few tries.
+ */
+function refuseOlder(session: Session, note: Doc<"notes"> | null): void {
+  if (session.mergeAware || !note?.purged || note.purgedFor !== "merge") return;
+  throw new ConvexError({
+    code: "UPDATE_APP",
+    message: "新しいバージョンに更新してください。",
+  });
+}
 
 export function publicFolder(f: Doc<"folders">) {
   return {
@@ -287,6 +329,8 @@ type Session = {
   user: Doc<"users">;
   usedDelta: number;
   reservedDelta: number;
+  /** A client that knows of quick note tabs deleted so (see heldForOlder). */
+  mergeAware: boolean;
 };
 
 const ok = (opId: string): OpResult => ({ opId, status: "ok" });
@@ -297,8 +341,13 @@ const reject = (opId: string, reason: string): OpResult => ({
 });
 
 export const push = mutation({
-  args: { deviceId: v.string(), ops: v.array(opV) },
-  handler: async (ctx, { deviceId, ops }) => {
+  args: {
+    deviceId: v.string(),
+    ops: v.array(opV),
+    /** As pull's: older clients leave it out (see heldForOlder). */
+    mergeAware: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { deviceId, ops, mergeAware }) => {
     const user = await requireUser(ctx);
     // Also a field name in syncHeads, which holds those to 1024 characters:
     // past that, every later push of the account failed.
@@ -315,7 +364,12 @@ export const push = mutation({
     );
     const seq = await openSeq(ctx, user._id);
     const now = Date.now();
-    const session: Session = { user, usedDelta: 0, reservedDelta: 0 };
+    const session: Session = {
+      user,
+      usedDelta: 0,
+      reservedDelta: 0,
+      mergeAware: mergeAware === true,
+    };
     const results: OpResult[] = [];
     const shouldCompact = new Set<string>();
 
@@ -701,6 +755,7 @@ async function applyUpdateOp(
 
   const note = await getNote(ctx, session.user._id, op.noteId);
   if (!note) return reject(op.opId, "unknownNote");
+  refuseOlder(session, note);
   if (note.purged) return reject(op.opId, "purged");
   // The epoch is the fence that stops a device which has not noticed a lock
   // from writing readable content to the server.
@@ -771,6 +826,7 @@ async function applyAttachmentCommit(
   if (row.status === "committed") return ok(op.opId);
   if (row.status === "orphan") return reject(op.opId, "reservationExpired");
   if (row.deletedAt !== null) {
+    refuseOlder(session, await getNote(ctx, session.user._id, row.noteId));
     // Its note was purged while it was on its way: the row is only a
     // tombstone now. The upload is not kept, and the room it held goes back.
     // Unless another row holds the file already: then it is that row's.

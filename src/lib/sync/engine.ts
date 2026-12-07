@@ -582,7 +582,14 @@ export class SyncEngine {
     const since = await getMeta<number>(META.cursor, 0);
     this.since = since;
     const watching = ++this.watching;
-    const watch = this.client.watchQuery(api.sync.pull, { since, deviceId: this.device });
+    // It keeps what was written in a quick note tab deleted for good as it
+    // was put into another (lib/quick/rescue): not held back from that, as
+    // older clients are (convex/sync heldForOlder).
+    const watch = this.client.watchQuery(api.sync.pull, {
+      since,
+      deviceId: this.device,
+      mergeAware: true,
+    });
 
     const consume = () => {
       try {
@@ -1457,7 +1464,11 @@ export class SyncEngine {
     failedNow: Set<string>,
   ): Promise<{ response: PushResponse; sent: OutboxEntry[] } | null> {
     const send = (batch: Record<string, unknown>[]) =>
-      this.client.mutation(api.sync.push, { deviceId: this.device, ops: batch as never });
+      this.client.mutation(api.sync.push, {
+        deviceId: this.device,
+        ops: batch as never,
+        mergeAware: true,
+      });
     try {
       return { response: await send(ops), sent: entries };
     } catch (error) {
