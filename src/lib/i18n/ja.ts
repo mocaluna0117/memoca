@@ -148,7 +148,7 @@ export const ja = {
     mergeTabs: "タブをまとめる",
     mergeTitle: "このタブにまとめる",
     mergeBody: (name: string) =>
-      `選んだタブの中身を、「${[...name].length > 30 ? `${[...name].slice(0, 30).join("")}…` : name}」の最後に、タブの並び順で足します。選んだタブは閉じます。`,
+      `選んだタブの中身を、「${[...name].length > 30 ? `${[...name].slice(0, 30).join("")}…` : name}」の最後に、タブの並び順で足します。選んだタブは、まとめたあと消えます。元に戻せません。`,
     mergeConfirm: (count: number) => `まとめる（${count}）`,
     mergeCancel: "やめる",
     mergeNone: "まとめられるタブがありません。",
@@ -169,14 +169,20 @@ export const ja = {
     },
     mergeOverImages: (count: number, most: number) =>
       `まとめると画像が ${count} 枚になり、上限の ${most} 枚を超えます。超えた分もそのまま残りますが、新しい画像は入れられなくなります。`,
+    mergeWaiting: "まとめた中身がサーバーに届くのを待っています…",
     merged: (count: number) => `${count} 個のタブをまとめました`,
-    // Put in, but left open: changed as they were put together, or not closed.
+    // Put in, but left open: changed as they were put together, written in on another device, or not closed.
     mergedLeft: (count: number, left: number) =>
-      `${count > 0 ? `${count} 個のタブをまとめました。` : "まとめました。"}${left} 個のタブは、まとめているあいだに書き換わったか、閉じられなかったため、開いたままです（中身はこのタブにも入っています）。`,
+      `${count > 0 ? `${count} 個のタブをまとめました。` : "まとめました。"}${left} 個のタブは、まとめているあいだに書き換わったか、ほかの端末で書き足されていたため、残しています（まとめる前の中身は、このタブにも入っています）。`,
     mergeRefused: (name: string, why: string) => `「${name}」は${why}。何も変えていません。`,
     // Not 何も変えていません: stopped after it was written, it may have.
     mergeFailed: "まとめる途中で止まりました。このタブと、選んだタブの中身を確かめてください。",
-    mergeUndoFailed: "元に戻せませんでした。",
+    mergeFailedWhy: {
+      offline: "オフラインのあいだは、タブをまとめられません。つながってから、もう一度お試しください。",
+      tooLarge: "まとめると大きくなりすぎて、一度に送れません。選ぶタブを減らしてください。",
+      notStored:
+        "まとめた中身がサーバーに届いたことを確かめられなかったため、まとめませんでした。タブはどれもそのままです。",
+    },
     imagesOnly: "即席メモに入れられるのは、文字と画像だけです。",
     tooManyImages: (max: number) => `画像は、1 つの即席メモに ${max} 枚までです。`,
   },

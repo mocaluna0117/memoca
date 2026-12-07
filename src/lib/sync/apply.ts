@@ -6,6 +6,7 @@ import { db, getMeta, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { ZERO_STAMP, isNewer } from "@/lib/hlc";
 import { purgeMediaCache } from "@/lib/media/media-cache";
+import { stashUnsent } from "@/lib/quick/rescue-stash";
 import type { Folder, Note } from "@/lib/types";
 import { dropIntents } from "@/lib/vault/lock-intents";
 import { openUnsentSealed } from "@/lib/vault/unsent-sealed";
@@ -44,6 +45,8 @@ export type ApplyResult = {
    * own edits comes back as one, with its note's row at most.
    */
   renamed: string[];
+  /** Quick note tabs deleted for good, put into another elsewhere, with what this device wrote in them kept (lib/quick/rescue-stash). */
+  rescued: string[];
 };
 
 /**
@@ -181,6 +184,7 @@ export async function applyBatch(
   let marks: Record<string, number> | undefined;
   const needBodies = new Set<string>();
   const renamed: string[] = [];
+  const rescued: string[] = [];
   const reload = new Set<string>();
   const incoming: IncomingUpdate[] = [];
   // A file locked elsewhere may have been fetched here while it was plain,
@@ -214,6 +218,7 @@ export async function applyBatch(
 
       for (const remote of batch.notes) {
         if (remote.purged) {
+          if (await stashUnsent(remote.noteId, remote.purgedFor)) rescued.push(remote.noteId);
           await markDeletedLocked([await database.notes.get(remote.noteId)]);
           marks = undefined;
           await database.notes.delete(remote.noteId);
@@ -413,5 +418,5 @@ export async function applyBatch(
   // Not inside the transaction: it would end it.
   if (filesLocked) await purgeMediaCache();
 
-  return { needBodies: [...needBodies], reload: [...reload], incoming, renamed };
+  return { needBodies: [...needBodies], reload: [...reload], incoming, renamed, rescued };
 }

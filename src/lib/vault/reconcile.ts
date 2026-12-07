@@ -392,6 +392,14 @@ export function repairLocks(
     report.inboxUnlocked = await clearInboxLock(client).catch(() => false);
     // Before the copies below: a tab's pictures added to its locked note get theirs in this pass.
     report.tabsRetired = await retireLockedTabs(client).catch(() => 0);
+    // Quick note tabs put into another: deleted for good where that did not
+    // get through, and what another device's deletion left here made tabs.
+    await import("@/lib/quick/merge")
+      .then(({ settleMergePurges }) => settleMergePurges(client))
+      .catch(() => undefined);
+    await import("@/lib/quick/rescue")
+      .then(({ settleRescues }) => settleRescues())
+      .catch(() => undefined);
     if (!vault.isUnlocked) return report;
     // First: what is held of the notes below is what the rest goes on.
     if (engine) {

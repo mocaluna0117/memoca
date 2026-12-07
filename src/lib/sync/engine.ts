@@ -33,6 +33,7 @@ import { SIGN_IN_LOST } from "./sign-in-lost";
 import { sameStatus } from "./status-store";
 import { extractText, firstLine } from "./ydoc";
 import { linkTargets } from "@/lib/note-links";
+import { isQuickTab } from "@/lib/quick/todo-id";
 import { dropIntents } from "@/lib/vault/lock-intents";
 import { letGoHeld, markDeletedLocked } from "@/lib/vault/unlock-proof";
 
@@ -617,7 +618,14 @@ export class SyncEngine {
     syncClock(batch.serverTime);
     this.set({ state: "syncing", catchingUp: !batch.complete });
 
-    const { needBodies, reload, incoming, renamed } = await applyBatch(batch, taken);
+    const { needBodies, reload, incoming, renamed, rescued } = await applyBatch(batch, taken);
+    // Quick note tabs put into another elsewhere and deleted for good, with
+    // what was written in them here and not sent: made tabs of their own.
+    if (rescued.length > 0) {
+      await import("@/lib/quick/rescue")
+        .then(({ settleRescues }) => settleRescues())
+        .catch(() => undefined);
+    }
 
     // Notes being locked here: what came for them is stored and goes in no
     // open document (sealing-hold). Asked once it is stored.
@@ -671,6 +679,13 @@ export class SyncEngine {
       // next batch asks for them again.
       await this.fetchBodies(needBodies).catch(() => {});
     }
+    // Quick note tabs closed and written in since on another device: opened
+    // again. Those with a body fetched above were looked at as it came.
+    const touched = [
+      ...batch.notes.map((note) => note.noteId),
+      ...incoming.map((update) => update.noteId),
+    ];
+    await this.reopenClosed(touched.filter((noteId) => !fetching.has(noteId)));
 
     await setMeta(META.lastSyncAt, Date.now());
     this.set({ state: "idle", lastSyncAt: Date.now(), catchingUp: !batch.complete });
@@ -784,9 +799,27 @@ export class SyncEngine {
         epochs.set(body.noteId, body.keyEpoch);
         await this.ingestBody(body);
       }
+      await this.reopenClosed(result.bodies.map((body) => body.noteId));
       if (result.truncated) at -= BODY_BATCH / 2;
     }
     return epochs;
+  }
+
+  /**
+   * Quick note tabs among these in the trash, closed with a mark of what they
+   * held, opened again if another device has written in them since
+   * (lib/quick/closed). Only those in the trash are read.
+   */
+  private async reopenClosed(noteIds: readonly string[]): Promise<void> {
+    const tabs = [...new Set(noteIds.filter(isQuickTab))];
+    if (tabs.length === 0 || this.stopped) return;
+    const closed = (await db().notes.bulkGet(tabs)).flatMap((note) =>
+      note && !note.purged && note.deletedAt !== null ? [note.noteId] : [],
+    );
+    if (closed.length === 0) return;
+    await import("@/lib/quick/closed")
+      .then(({ reopenChanged }) => reopenChanged(closed))
+      .catch(() => undefined);
   }
 
   /**
@@ -1521,6 +1554,14 @@ export class SyncEngine {
       // under the note's new epoch (rebaseRefused).
       this.again = true;
       return;
+    }
+    if (reason === "purged" && entityId && isQuickTab(entityId)) {
+      // A quick note tab deleted for good, as its purge has not reached this
+      // device yet: what was written in it here is kept until it does, and
+      // it says why. Put into another tab (lib/quick/merge), it is kept as
+      // a tab of its own (lib/quick/rescue); otherwise it goes with the tab.
+      const note = await database.notes.get(entityId);
+      if (note && !note.purged) return;
     }
     await database.updates.where("opId").equals(opId).delete();
   }

@@ -57,7 +57,6 @@ const h = vi.hoisted(() => ({
   /** How many image blocks a paste has made, for each its own id. */
   made: 0,
   mergeTabs: vi.fn(),
-  undoMerge: vi.fn(),
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() }),
 }));
 vi.mock("next/navigation", () => ({
@@ -223,7 +222,6 @@ vi.mock("@/lib/sync/docs", () => ({
 vi.mock("@/lib/build", () => ({ newBuildOut: h.newBuild }));
 vi.mock("@/lib/quick/merge", () => ({
   mergeTabs: h.mergeTabs,
-  undoMerge: h.undoMerge,
   cannotMerge: async () => null,
   cannotMergeInto: async () => null,
 }));
@@ -1535,7 +1533,7 @@ describe("the quick note's tabs put together", () => {
       (found) => found.textContent === name,
     )!;
 
-  test("asked from the strip with two tabs or more: those chosen go into the one shown, with 元に戻す", async () => {
+  test("asked from the strip with two tabs or more: those chosen go into the one shown, with no 元に戻す", async () => {
     await render();
     await type("一つ目");
     expect(mergeButton()).toBeNull();
@@ -1544,12 +1542,12 @@ describe("the quick note's tabs put together", () => {
     await settle();
     await type("二つ目");
     const second = (await loadTabs(ME)).active;
-    const merged = { into: second, tabs: [{ id: first, at: 0 }], added: ["a"] };
-    h.mergeTabs.mockResolvedValue({ kind: "merged", merged, kept: [] });
+    h.mergeTabs.mockResolvedValue({ kind: "merged", into: second, closed: [first], kept: [] });
 
     await act(async () => mergeButton()!.click());
     await settle();
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("このタブにまとめる");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("元に戻せません");
     // The others, none chosen: まとめる not to be pressed until one is.
     expect(boxes()).toHaveLength(1);
     expect(boxes()[0]!.checked).toBe(false);
@@ -1558,13 +1556,9 @@ describe("the quick note's tabs put together", () => {
     await act(async () => inDialog("まとめる（1）").click());
     await settle();
 
-    expect(h.mergeTabs).toHaveBeenCalledWith(ME, second, [first], expect.any(Function));
+    expect(h.mergeTabs).toHaveBeenCalledWith(ME, second, [first], expect.any(Function), expect.anything());
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(h.toast).toHaveBeenCalledWith("1 個のタブをまとめました", expect.objectContaining({ duration: 10_000 }));
-    const { action } = h.toast.mock.calls.at(-1)![1] as { action: { onClick: () => void } };
-    h.undoMerge.mockResolvedValue(undefined);
-    await act(async () => action.onClick());
-    expect(h.undoMerge).toHaveBeenCalledWith(ME, merged);
+    expect(h.toast).toHaveBeenCalledWith("1 個のタブをまとめました", { duration: 10_000 });
   });
 
   test("a tab not ready as it is pressed: said which and why, the dialog left open", async () => {
@@ -1583,7 +1577,7 @@ describe("the quick note's tabs put together", () => {
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
-  test("some put in but left open (changed meanwhile): said so, with 元に戻す", async () => {
+  test("some put in but left open (changed meanwhile, written in elsewhere): said so", async () => {
     await render();
     await type("一つ目");
     const first = (await loadTabs(ME)).active;
@@ -1591,20 +1585,34 @@ describe("the quick note's tabs put together", () => {
     await settle();
     await type("二つ目");
     const second = (await loadTabs(ME)).active;
-    h.mergeTabs.mockResolvedValue({
-      kind: "merged",
-      merged: { into: second, tabs: [], added: ["a"] },
-      kept: [first],
-    });
+    h.mergeTabs.mockResolvedValue({ kind: "merged", into: second, closed: [], kept: [first] });
     await act(async () => mergeButton()!.click());
     await settle();
     await act(async () => boxes()[0]!.click());
     await act(async () => inDialog("まとめる（1）").click());
     await settle();
     expect(h.toast).toHaveBeenCalledWith(
-      "まとめました。1 個のタブは、まとめているあいだに書き換わったか、閉じられなかったため、開いたままです（中身はこのタブにも入っています）。",
-      expect.objectContaining({ action: expect.objectContaining({ label: "元に戻す" }) }),
+      "まとめました。1 個のタブは、まとめているあいだに書き換わったか、ほかの端末で書き足されていたため、残しています（まとめる前の中身は、このタブにも入っています）。",
+      { duration: 10_000 },
     );
+  });
+
+  test("nothing done (not known to be stored on the server in time): said why, the dialog closed", async () => {
+    await render();
+    await type("一つ目");
+    await act(async () => newTab().click());
+    await settle();
+    await type("二つ目");
+    h.mergeTabs.mockResolvedValue({ kind: "failed", why: "notStored" });
+    await act(async () => mergeButton()!.click());
+    await settle();
+    await act(async () => boxes()[0]!.click());
+    await act(async () => inDialog("まとめる（1）").click());
+    await settle();
+    expect(h.toast.error).toHaveBeenCalledWith(
+      "まとめた中身がサーバーに届いたことを確かめられなかったため、まとめませんでした。タブはどれもそのままです。",
+    );
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   test("the tab shown refused as it is pressed (images only into one with nothing in it): said why, the dialog closed", async () => {

@@ -88,6 +88,17 @@ export const META = {
   quickUnsaved: "quickUnsaved",
   /** Each quick note's tab as last written in here, and the note it was saved to then (lib/quick/written-here.ts): never synced. */
   quickWrittenHere: "quickWrittenHere",
+  /**
+   * Quick note tabs this device put into another and asked the server to
+   * delete for good, until that comes back (lib/quick/merge): by tab.
+   */
+  quickMergePurge: "quickMergePurge",
+  /**
+   * What this device wrote in a quick note tab and had not sent, as the tab
+   * was deleted for good elsewhere, put into another: under
+   * `quickRescue:<tab>`, until it is made a tab of its own (lib/quick/rescue).
+   */
+  quickRescue: "quickRescue",
   /** Images written again as WebP whose replacement the server has yet to hear of. */
   replacedToTell: "replacedToTell",
   /** Images that, written again as WebP, came to no less (or are animated): not offered again. */

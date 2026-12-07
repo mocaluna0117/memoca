@@ -191,7 +191,11 @@ export function MergeTabsDialog({
             })}
           </ul>
         )}
-        {empty ? (
+        {busy ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {t.quick.mergeWaiting}
+          </p>
+        ) : empty ? (
           <p className="text-xs text-muted-foreground">{t.quick.mergeIntoWhy.empty}</p>
         ) : images > most && order.length > 0 ? (
           <p className="text-xs text-muted-foreground">{t.quick.mergeOverImages(images, most)}</p>

@@ -534,7 +534,13 @@ export async function closeTab(userKey: string, tabId: string): Promise<QuickTab
   // First, so that it is never shown meanwhile as another device's tab with
   // something in it. Not deleted for good at once: what was saved from it
   // may still be telling the server of the files it uses (trash.ts purgeNote).
-  if (isQuickTab(tabId) && (await db().notes.get(tabId))) await setNoteTrashed(tabId, true);
+  // Marked with what it holds, so that what another device writes in it
+  // after this, not seen here, opens it again (lib/quick/closed).
+  if (isQuickTab(tabId) && (await db().notes.get(tabId))) {
+    await setNoteTrashed(tabId, true);
+    const { markClosed } = await import("@/lib/quick/closed");
+    await markClosed(tabId).catch(() => undefined);
+  }
   const tabs = await changeTabs(userKey, (tabs) => {
     const at = tabs.ids.indexOf(tabId);
     if (at < 0) return tabs;

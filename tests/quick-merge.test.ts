@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { db, resetLocalData, setMeta } from "@/lib/db";
-import { META } from "@/lib/db/meta";
+import { META, deviceId } from "@/lib/db/meta";
 import {
   appendBlocks,
   appendParagraphs,
@@ -11,7 +11,14 @@ import {
   quickKey,
 } from "@/lib/quick/body";
 import { loadTabs, openTab } from "@/lib/quick/draft";
-import { WRITING_MS, cannotMerge, mergeTabs, undoMerge } from "@/lib/quick/merge";
+import {
+  type MergeResult,
+  WRITING_MS,
+  cannotMerge,
+  mergeTabs as merge,
+  settleMergePurges,
+} from "@/lib/quick/merge";
+import { ownPurges } from "@/lib/quick/rescue-stash";
 import { makeTabNote, writeSaved } from "@/lib/quick/tabs";
 import { TODO_TAB_ID } from "@/lib/quick/todo-id";
 import { refFor } from "@/lib/media/ref";
@@ -19,18 +26,53 @@ import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/do
 import { syncClock } from "@/lib/sync/clock";
 import { createNote, setNoteTrashed } from "@/lib/sync/mutations";
 import { bodyFragment, extractText } from "@/lib/sync/ydoc";
+import type { SyncEngine } from "@/lib/sync/engine";
+import { fakeConvex } from "./helpers/fake-convex";
 import { seedInbox } from "./helpers/seed";
 
 const ME = "user-1";
-const engine = () => null;
+
+/** The sync engine, as running: online, unless a test says otherwise. */
+const status = { state: "idle" as string };
+const engine = () => ({ current: status, ensureBody: async () => {} }) as unknown as SyncEngine;
+
+/**
+ * The server: what this device stores is taken, and comes back from it
+ * (pushed), a moment later, while it is up (`h.serverUp`). Asked to delete
+ * tabs for good, it answers as `h.purge` says (all deleted, by default).
+ */
+type PurgeArgs = {
+  noteIds: string[];
+  trashedAt: Record<string, { t: number; d: string }>;
+  seen: Record<string, { through: number; deviceId: string }>;
+};
+const server = fakeConvex({
+  "trash:purge": (args) => h.purge(args as PurgeArgs),
+});
+const purges = () => server.callsTo("trash:purge").map((call) => call.args as PurgeArgs);
+const mergeTabs = (
+  userKey: string,
+  into: string,
+  from: string[],
+  sync: () => SyncEngine | null = engine,
+): Promise<MergeResult> => merge(userKey, into, from, sync, server.client);
+let acking: ReturnType<typeof setInterval> | undefined;
 
 // What happens meanwhile, as the tabs are read (loadTabs is read after the
 // tabs are copied, before anything is written), and what the tab shown held
 // as each tab was put back.
 const h = vi.hoisted(() => ({
   meanwhile: null as null | (() => Promise<void>),
-  restoring: [] as string[],
-  shownAs: null as null | (() => Promise<string[]>),
+  serverUp: true,
+  racing: false,
+  purge: (args: { noteIds: string[] }): unknown => ({
+    freed: 0,
+    complete: true,
+    kept: [] as string[],
+    left: [] as string[],
+    _: args,
+  }),
+  closeFails: new Map<string, "before" | "after">(),
 }));
 vi.mock("@/lib/quick/draft", async (original) => {
   const real = await original<typeof import("@/lib/quick/draft")>();
@@ -42,25 +84,45 @@ vi.mock("@/lib/quick/draft", async (original) => {
       if (run) await run();
       return real.loadTabs(userKey);
     },
-    restoreTab: async (userKey: string, tabId: string, at: number) => {
-      if (h.shownAs) h.restoring.push((await h.shownAs()).join("|"));
-      return real.restoreTab(userKey, tabId, at);
+    closeTab: async (userKey: string, tabId: string) => {
+      const fails = h.closeFails.get(tabId);
+      if (fails === "before") throw new Error("closing failed");
+      const tabs = await real.closeTab(userKey, tabId);
+      if (fails === "after") throw new Error("closing failed");
+      return tabs;
     },
   };
 });
+
+const DEFAULT_PURGE = h.purge;
 
 beforeEach(async () => {
   await resetLocalData();
   await setMeta(META.userKey, ME);
   await seedInbox();
+  acking = setInterval(() => {
+    if (!h.serverUp) return;
+    void (async () => {
+      const sent = await db().updates.where("pushed").equals(0).toArray();
+      // As the pull brings them back (sync/apply): each put again, marked.
+      await db().updates.bulkPut(
+        sent.map((row) => ({ ...row, data: new Uint8Array(row.data), pushed: 1 as const })),
+      );
+    })().catch(() => undefined);
+  }, 20);
 });
 
 afterEach(() => {
+  clearInterval(acking);
   vi.restoreAllMocks();
   ahead = 0;
   h.meanwhile = null;
-  h.restoring = [];
-  h.shownAs = null;
+  h.serverUp = true;
+  h.racing = false;
+  h.purge = DEFAULT_PURGE;
+  h.closeFails.clear();
+  status.state = "idle";
+  server.calls.length = 0;
 });
 
 /** A while later: the tabs were last written in long enough ago (WRITING_MS). */
@@ -69,7 +131,7 @@ function later() {
   ahead += WRITING_MS + 1_000;
   vi.restoreAllMocks();
   const real = Date.now.bind(Date);
-  vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
+  vi.spyOn(Date, "now").mockImplementation(() => real() + (h.racing ? (ahead += 5_000) : ahead));
 }
 
 /** An image of a tab's own, sent up: its block, and its file's row. */
@@ -137,7 +199,7 @@ describe("quick note tabs put together", () => {
     const third = await tab(["あとで"]);
     later();
 
-    const result = await mergeTabs(ME, into, [first, second], engine);
+    const result = await mergeTabs(ME, into, [first, second]);
     expect(result.kind).toBe("merged");
     expect(await blocks(into)).toEqual([
       "買うもの",
@@ -160,6 +222,91 @@ describe("quick note tabs put together", () => {
     const tabs = await loadTabs(ME);
     expect(tabs.ids).toEqual([into, third]);
     expect(tabs.active).toBe(into);
+    // Then deleted for good, the server told how far this device had each,
+    // and kept here as asked until that comes back.
+    const device = await deviceId();
+    expect(purges()).toHaveLength(1);
+    const [asked] = purges();
+    expect(asked!.noteIds).toEqual([first, second]);
+    for (const id of [first, second]) {
+      expect(asked!.trashedAt[id]).toEqual((await db().notes.get(id))!.ts.trash);
+      expect(asked!.seen[id]).toEqual({ through: 0, deviceId: device });
+    }
+    expect(Object.keys(await ownPurges()).sort()).toEqual([first, second].sort());
+  });
+
+  test("written in elsewhere past what was copied, or out of the trash: not deleted, and put back where it was", async () => {
+    const into = (await loadTabs(ME)).active;
+    await tab(["買うもの"], [], into);
+    const first = await tab(["牛乳"]);
+    const second = await tab(["卵"]);
+    const third = await tab(["あとで"]);
+    later();
+    h.purge = () => ({ freed: 0, complete: true, kept: [second], left: [] });
+    const result = await mergeTabs(ME, into, [first, second]);
+    expect(result).toEqual({ kind: "merged", into, closed: [first], kept: [second] });
+    expect(await trashed(first)).toBe(true);
+    expect(await trashed(second)).toBe(false);
+    const tabs = await loadTabs(ME);
+    expect(tabs.ids).toEqual([into, second, third]);
+    expect(tabs.active).toBe(into);
+    expect(Object.keys(await ownPurges())).toEqual([first]);
+  });
+
+  test("the deletion not reaching the server: closed, and asked again by the repair pass", async () => {
+    const into = (await loadTabs(ME)).active;
+    await tab(["買うもの"], [], into);
+    const first = await tab(["牛乳"]);
+    const second = await tab(["卵"]);
+    later();
+    h.purge = () => {
+      throw new Error("offline");
+    };
+    const result = await mergeTabs(ME, into, [first, second]);
+    expect(result).toEqual({ kind: "merged", into, closed: [first, second], kept: [] });
+    expect(await trashed(first)).toBe(true);
+    expect(Object.keys(await ownPurges()).sort()).toEqual([first, second].sort());
+
+    // Meanwhile one was written in elsewhere and opened again (lib/quick/closed).
+    await setNoteTrashed(second, false);
+    h.purge = DEFAULT_PURGE;
+    server.calls.length = 0;
+    await settleMergePurges(server.client);
+    expect(purges().map((args) => args.noteIds)).toEqual([[first]]);
+    expect(Object.keys(await ownPurges())).toEqual([first]);
+
+    // The server keeping it (written in elsewhere): out of the trash.
+    h.purge = () => ({ freed: 0, complete: true, kept: [first], left: [] });
+    await settleMergePurges(server.client);
+    expect(await trashed(first)).toBe(false);
+    expect(await ownPurges()).toEqual({});
+  });
+
+  test("more than one round's worth: asked again for what is left while it gets anywhere", async () => {
+    const into = (await loadTabs(ME)).active;
+    await tab(["買うもの"], [], into);
+    const first = await tab(["牛乳"]);
+    const second = await tab(["卵"]);
+    later();
+    let rounds = 0;
+    h.purge = (args) => {
+      rounds += 1;
+      return {
+        freed: 1,
+        complete: false,
+        kept: [],
+        left: rounds === 1 ? args.noteIds.slice(1) : [],
+      };
+    };
+    await mergeTabs(ME, into, [first, second]);
+    expect(purges().map((args) => args.noteIds)).toEqual([[first, second], [second]]);
+    // None reached: not asked again at once.
+    server.calls.length = 0;
+    h.purge = (args) => ({ freed: 0, complete: false, kept: [], left: args.noteIds });
+    const third = await tab(["あとで"]);
+    later();
+    await mergeTabs(ME, into, [third]);
+    expect(purges()).toHaveLength(1);
   });
 
   test("into the tab the editor has open: shown there as it is written", async () => {
@@ -169,14 +316,14 @@ describe("quick note tabs put together", () => {
     later();
     const open = await acquireDoc(into);
     try {
-      await mergeTabs(ME, into, [other], engine);
+      await mergeTabs(ME, into, [other]);
       expect(extractText(open)).toBe("買うもの\n牛乳");
     } finally {
       await releaseDoc(into);
     }
   });
 
-  test("a tab opened on another device (not among this one's) is put in, closed, and put back by 元に戻す", async () => {
+  test("a tab opened on another device (not among this one's) is put in, and deleted for good", async () => {
     const into = (await loadTabs(ME)).active;
     await tab(["買うもの"], [], into);
     const elsewhere = `${(await openTab(ME))!}`;
@@ -194,15 +341,11 @@ describe("quick note tabs put together", () => {
       active: into,
     });
     later();
-    const result = await mergeTabs(ME, into, [elsewhere], engine);
+    const result = await mergeTabs(ME, into, [elsewhere]);
     if (result.kind !== "merged") throw new Error(result.kind);
     expect(await blocks(into)).toEqual(["買うもの", "", "よそで書いた", ""]);
     expect(await trashed(elsewhere)).toBe(true);
-    await undoMerge(ME, result.merged);
-    expect(await trashed(elsewhere)).toBe(false);
-    expect(await blocks(into)).toEqual(["買うもの", ""]);
-    // Shown again as the other device's: not made this one's.
-    expect((await loadTabs(ME)).ids).not.toContain(elsewhere);
+    expect(purges()[0]!.noteIds).toEqual([elsewhere]);
   });
 
   test("into an empty one: from its first line, no blank line before", async () => {
@@ -210,7 +353,7 @@ describe("quick note tabs put together", () => {
     await tab([], [], into);
     const other = await tab(["メモ"]);
     later();
-    await mergeTabs(ME, into, [other], engine);
+    await mergeTabs(ME, into, [other]);
     expect(await blocks(into)).toEqual(["メモ", ""]);
   });
 
@@ -220,80 +363,10 @@ describe("quick note tabs put together", () => {
     const empty = await tab([]);
     later();
     const before = await blocks(into);
-    const result = await mergeTabs(ME, into, [empty], engine);
+    const result = await mergeTabs(ME, into, [empty]);
     expect(result.kind).toBe("merged");
     expect(await blocks(into)).toEqual(before);
     expect(await trashed(empty)).toBe(true);
-  });
-
-  test("元に戻す: what was added taken out, the tabs back where they were, the one shown still shown", async () => {
-    const into = (await loadTabs(ME)).active;
-    await tab(["買うもの"], [], into);
-    const first = await tab(["牛乳"]);
-    const second = await tab(["卵"]);
-    later();
-    const before = await keyOf(into);
-    const result = await mergeTabs(ME, into, [first, second], engine);
-    if (result.kind !== "merged") throw new Error(result.kind);
-
-    await undoMerge(ME, result.merged);
-    expect(await blocks(into)).toEqual(["買うもの", ""]);
-    expect(await keyOf(into)).not.toBe("");
-    expect(await trashed(first)).toBe(false);
-    expect(await trashed(second)).toBe(false);
-    const tabs = await loadTabs(ME);
-    expect(tabs.ids).toEqual([into, first, second]);
-    expect(tabs.active).toBe(into);
-    // Only what was added went: the tab's own blocks are as they were, ids and all.
-    expect((await keyOf(into)).length).toBe(before.length);
-  });
-
-  test("元に戻す puts the tabs back before it takes anything out: stopped between, in both, never in neither", async () => {
-    const into = (await loadTabs(ME)).active;
-    await tab(["買うもの"], [], into);
-    const first = await tab(["牛乳"]);
-    later();
-    const result = await mergeTabs(ME, into, [first], engine);
-    if (result.kind !== "merged") throw new Error(result.kind);
-    h.shownAs = () => blocks(into);
-    await undoMerge(ME, result.merged);
-    expect(h.restoring).toEqual(["買うもの||牛乳|"]);
-    expect(await blocks(into)).toEqual(["買うもの", ""]);
-  });
-
-  test("元に戻す finds what was added where it was moved to: indented under a block of the tab's own", async () => {
-    const into = (await loadTabs(ME)).active;
-    await tab(["買うもの"], [], into);
-    const first = await tab(["牛乳"]);
-    later();
-    const result = await mergeTabs(ME, into, [first], engine);
-    if (result.kind !== "merged") throw new Error(result.kind);
-    // As the editor indents: the block moved into a group under the one before it.
-    const doc = await acquireDoc(into);
-    doc.transact(() => {
-      const group = bodyFragment(doc).get(0) as Y.XmlElement;
-      const milk = group
-        .toArray()
-        .findIndex((node) => (node as Y.XmlElement).toString().includes("牛乳"));
-      const moved = (group.get(milk) as Y.XmlElement).clone();
-      group.delete(milk, 1);
-      const under = new Y.XmlElement("blockGroup");
-      (group.get(0) as Y.XmlElement).insert(1, [under]);
-      under.insert(0, [moved]);
-    });
-    await flushDoc(into);
-    await releaseDoc(into);
-    expect(await withDetachedDoc(into, extractText)).toContain("牛乳");
-
-    await undoMerge(ME, result.merged);
-    expect(await withDetachedDoc(into, extractText)).toBe("買うもの");
-    // No group left empty under the tab's own block.
-    expect(
-      await withDetachedDoc(
-        into,
-        (d) => ((bodyFragment(d).get(0) as Y.XmlElement).get(0) as Y.XmlElement).length,
-      ),
-    ).toBe(1);
   });
 
   test("a tab changed after it was copied (another window, another device) is left open, all of it its own; the rest closed", async () => {
@@ -308,13 +381,101 @@ describe("quick note tabs put together", () => {
       await flushDoc(second);
       await releaseDoc(second);
     };
-    const result = await mergeTabs(ME, into, [first, second], engine);
+    const result = await mergeTabs(ME, into, [first, second]);
     if (result.kind !== "merged") throw new Error(result.kind);
     expect(result.kept).toEqual([second]);
-    expect(result.merged.tabs.map((each) => each.id)).toEqual([first]);
+    expect(result.closed).toEqual([first]);
     expect(await trashed(first)).toBe(true);
     expect(await trashed(second)).toBe(false);
     expect(await withDetachedDoc(second, extractText)).toContain("あとから");
+    expect(purges()[0]!.noteIds).toEqual([first]);
+  });
+
+  test("a tab that could not be closed is left, and not deleted; one closed though it said otherwise is", async () => {
+    const into = (await loadTabs(ME)).active;
+    await tab(["買うもの"], [], into);
+    const first = await tab(["牛乳"]);
+    const second = await tab(["卵"]);
+    later();
+    h.closeFails.set(first, "before");
+    h.closeFails.set(second, "after");
+    const result = await mergeTabs(ME, into, [first, second]);
+    expect(result).toEqual({ kind: "merged", into, closed: [second], kept: [first] });
+    expect(await trashed(first)).toBe(false);
+    expect(purges()[0]!.noteIds).toEqual([second]);
+  });
+});
+
+describe("nothing done, the tabs ready", () => {
+  test("offline: not asked of the server at all", async () => {
+    const into = (await loadTabs(ME)).active;
+    await tab(["本文"], [], into);
+    const other = await tab(["メモ"]);
+    later();
+    const before = await keyOf(into);
+    expect(await mergeTabs(ME, into, [other], () => null)).toEqual({
+      kind: "failed",
+      why: "offline",
+    });
+    status.state = "offline";
+    expect(await mergeTabs(ME, into, [other])).toEqual({ kind: "failed", why: "offline" });
+    status.state = "idle";
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    expect(await mergeTabs(ME, into, [other])).toEqual({ kind: "failed", why: "offline" });
+    expect(await keyOf(into)).toBe(before);
+    expect(await trashed(other)).toBe(false);
+    expect(purges()).toHaveLength(0);
+  });
+
+  test("too large to send as one change: refused before anything is written", async () => {
+    const into = (await loadTabs(ME)).active;
+    await tab(["本文"], [], into);
+    const big = await tab(["あ".repeat(400_000)]);
+    later();
+    const before = await keyOf(into);
+    expect(await mergeTabs(ME, into, [big])).toEqual({ kind: "failed", why: "tooLarge" });
+    expect(await keyOf(into)).toBe(before);
+    expect(await trashed(big)).toBe(false);
+  });
+
+  test("what is added not back from the server in time: taken out again, nothing closed", async () => {
+    const into = (await loadTabs(ME)).active;
+    await tab(["本文"], [], into);
+    const other = await tab(["メモ"]);
+    later();
+    h.serverUp = false;
+    const before = await blocks(into);
+    // Time running on fast, past the wait.
+    h.racing = true;
+    expect(await mergeTabs(ME, into, [other])).toEqual({ kind: "failed", why: "notStored" });
+    expect(await blocks(into)).toEqual(before);
+    expect(await trashed(other)).toBe(false);
+    expect((await loadTabs(ME)).ids).toContain(other);
+    expect(purges()).toHaveLength(0);
+  });
+
+  test("what is added refused by the server (gone before it came back): taken out again, nothing closed", async () => {
+    const into = (await loadTabs(ME)).active;
+    await tab(["本文"], [], into);
+    const other = await tab(["メモ"]);
+    later();
+    h.serverUp = false;
+    // Refused as it is sent: its stored part let go of (sync/engine handleRejection).
+    const refusing = setInterval(() => {
+      void db()
+        .updates.where("noteId")
+        .equals(into)
+        .filter((row) => row.pushed === 0)
+        .delete()
+        .catch(() => undefined);
+    }, 20);
+    try {
+      expect(await mergeTabs(ME, into, [other])).toEqual({ kind: "failed", why: "notStored" });
+    } finally {
+      clearInterval(refusing);
+    }
+    expect(await trashed(other)).toBe(false);
+    expect(purges()).toHaveLength(0);
   });
 });
 
@@ -336,7 +497,7 @@ describe("what is not put together", () => {
     await releaseDoc(saved);
     later();
     expect(await cannotMerge(saved)).toBe("saved");
-    expect(await mergeTabs(ME, into, [saved], engine)).toMatchObject({
+    expect(await mergeTabs(ME, into, [saved])).toMatchObject({
       kind: "refused",
       why: "saved",
     });
@@ -363,7 +524,7 @@ describe("what is not put together", () => {
     later();
     expect(await cannotMerge(odd)).toBe("unreadable");
     const before = await keyOf(into);
-    expect(await mergeTabs(ME, into, [odd], engine)).toMatchObject({
+    expect(await mergeTabs(ME, into, [odd])).toMatchObject({
       kind: "refused",
       why: "unreadable",
     });
@@ -376,7 +537,7 @@ describe("what is not put together", () => {
     await tab([], [], into);
     const photo = await tab([], ["写真"]);
     later();
-    expect(await mergeTabs(ME, into, [photo], engine)).toEqual({
+    expect(await mergeTabs(ME, into, [photo])).toEqual({
       kind: "intoRefused",
       why: "empty",
     });
@@ -385,7 +546,7 @@ describe("what is not put together", () => {
 
     const other = await tab([], ["領収書"]);
     later();
-    expect((await mergeTabs(ME, other, [photo], engine)).kind).toBe("merged");
+    expect((await mergeTabs(ME, other, [photo])).kind).toBe("merged");
   });
 
   test("into a tab closed meanwhile (on another device): nothing written, nothing closed", async () => {
@@ -395,7 +556,7 @@ describe("what is not put together", () => {
     later();
     h.meanwhile = () => setNoteTrashed(into, true);
     const before = await keyOf(into);
-    expect(await mergeTabs(ME, into, [other], engine)).toEqual({
+    expect(await mergeTabs(ME, into, [other])).toEqual({
       kind: "intoRefused",
       why: "gone",
     });
@@ -443,7 +604,7 @@ describe("a tab not ready stops it all: nothing written, nothing closed", () => 
     const now = Date.now();
     await db().notes.update(notReady, { updatedAt: now - 2_000 });
     const before = await keyOf(into);
-    expect(await mergeTabs(ME, into, [ready, notReady], engine)).toEqual({
+    expect(await mergeTabs(ME, into, [ready, notReady])).toEqual({
       kind: "refused",
       tabId: notReady,
       why: "writing",
@@ -456,7 +617,7 @@ describe("a tab not ready stops it all: nothing written, nothing closed", () => 
     await db().notes.update(notReady, { lastUpdateSeq: 5 });
     later();
     const before = await keyOf(into);
-    const result = await mergeTabs(ME, into, [ready, notReady], engine);
+    const result = await mergeTabs(ME, into, [ready, notReady]);
     expect(result).toMatchObject({ kind: "refused", tabId: notReady, why: "incomplete" });
     await nothingDone(into, [ready, notReady], before);
   });
@@ -471,7 +632,7 @@ describe("a tab not ready stops it all: nothing written, nothing closed", () => 
       noteId: notReady,
       blob: new Blob(),
     } as never);
-    expect(await mergeTabs(ME, into, [ready, notReady], engine)).toMatchObject({
+    expect(await mergeTabs(ME, into, [ready, notReady])).toMatchObject({
       kind: "refused",
       why: "uploading",
     });
@@ -483,7 +644,7 @@ describe("a tab not ready stops it all: nothing written, nothing closed", () => 
     await releaseDoc(notReady);
     later();
     expect(await cannotMerge(notReady)).toBe("uploading");
-    expect(await mergeTabs(ME, into, [ready, notReady], engine)).toMatchObject({
+    expect(await mergeTabs(ME, into, [ready, notReady])).toMatchObject({
       kind: "refused",
       why: "uploading",
     });
@@ -506,7 +667,7 @@ describe("a tab not ready stops it all: nothing written, nothing closed", () => 
     await releaseDoc(notReady);
     later();
     const before = await keyOf(into);
-    expect(await mergeTabs(ME, into, [ready, notReady], engine)).toMatchObject({
+    expect(await mergeTabs(ME, into, [ready, notReady])).toMatchObject({
       kind: "refused",
       why: "locked",
     });
@@ -518,7 +679,7 @@ describe("a tab not ready stops it all: nothing written, nothing closed", () => 
     await tab(["本文"], [], into);
     const other = await tab(["メモ"]);
     later();
-    expect(await mergeTabs(ME, TODO_TAB_ID, [other], engine)).toEqual({
+    expect(await mergeTabs(ME, TODO_TAB_ID, [other])).toEqual({
       kind: "intoRefused",
       why: "todo",
     });
@@ -536,7 +697,7 @@ describe("a tab not ready stops it all: nothing written, nothing closed", () => 
     await flushDoc(into);
     await releaseDoc(into);
     later();
-    expect(await mergeTabs(ME, into, [other], engine)).toEqual({
+    expect(await mergeTabs(ME, into, [other])).toEqual({
       kind: "intoRefused",
       why: "locked",
     });

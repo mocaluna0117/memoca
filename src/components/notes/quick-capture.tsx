@@ -80,7 +80,7 @@ import {
   useQuickTabs,
 } from "@/lib/quick/draft";
 import { quickLimit } from "@/lib/quick/limits";
-import { mergeTabs, undoMerge } from "@/lib/quick/merge";
+import { mergeTabs } from "@/lib/quick/merge";
 import { makeTabNote, onSavedChange, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { LockedTabQuestion, useTabQuestion } from "@/components/notes/locked-tab-question";
 import { rememberWrittenHere } from "@/lib/quick/written-here";
@@ -351,6 +351,7 @@ function Tabbed({
   const capture = useRef<CaptureHandle>(null);
   const syncStatus = useSyncStatusStore();
   const syncEngine = useSyncEngine();
+  const client = useConvex();
   // The tab shown's text as typed, before its draft is written.
   const [typed, setTyped] = useState<QuickTab | null>(null);
   // The tab asked about before it is closed.
@@ -516,8 +517,9 @@ function Tabbed({
 
   /**
    * The tabs chosen (in the strip's order) put into the one shown, and
-   * closed (lib/quick/merge), with 元に戻す; or, one not ready, said which
-   * and why, nothing changed (the dialog told, to say so by it).
+   * deleted for good (lib/quick/merge): there is no 元に戻す. Or, one not
+   * ready, said which and why, nothing changed (the dialog told, to say so
+   * by it); or nothing done, said why.
    */
   const merge = async (ids: string[]) => {
     if (!active) return null;
@@ -525,29 +527,21 @@ function Tabbed({
     capture.current?.tellNow();
     let result: Awaited<ReturnType<typeof mergeTabs>>;
     try {
-      result = await mergeTabs(userKey, into, ids, syncEngine);
+      result = await mergeTabs(userKey, into, ids, syncEngine, client);
     } catch {
       setMergeOpen(false);
       toast.error(t.quick.mergeFailed);
       return null;
     }
     if (result.kind === "merged") {
-      const { merged, kept } = result;
+      const { closed, kept } = result;
       moving();
-      const said =
+      toast(
         kept.length > 0
-          ? t.quick.mergedLeft(merged.tabs.length, kept.length)
-          : t.quick.merged(merged.tabs.length);
-      toast(said, {
-        duration: 10_000,
-        action: {
-          label: t.quick.undo,
-          onClick: () =>
-            void undoMerge(userKey, merged)
-              .then(() => moving())
-              .catch(() => toast.error(t.quick.mergeUndoFailed)),
-        },
-      });
+          ? t.quick.mergedLeft(closed.length, kept.length)
+          : t.quick.merged(closed.length),
+        { duration: 10_000 },
+      );
       return null;
     }
     if (result.kind === "refused") {
@@ -556,7 +550,11 @@ function Tabbed({
       return { tabId: result.tabId, why: result.why };
     }
     setMergeOpen(false);
-    toast.error(t.quick.mergeIntoWhy[result.why]);
+    toast.error(
+      result.kind === "failed"
+        ? t.quick.mergeFailedWhy[result.why]
+        : t.quick.mergeIntoWhy[result.why],
+    );
     return null;
   };
 

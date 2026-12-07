@@ -1,7 +1,10 @@
 "use client";
 
+import type { ConvexReactClient } from "convex/react";
 import * as Y from "yjs";
-import { db } from "@/lib/db";
+import { api } from "@convex/_generated/api";
+import { db, setMeta } from "@/lib/db";
+import { META, deviceId } from "@/lib/db/meta";
 import {
   appendQuickBodies,
   appendQuickBody,
@@ -10,34 +13,58 @@ import {
   removeBlocks,
 } from "@/lib/quick/body";
 import { closeTab, loadTabs, restoreTab, showTab } from "@/lib/quick/draft";
+import { type OwnPurge, ownPurges } from "@/lib/quick/rescue-stash";
 import { readSaved } from "@/lib/quick/tabs";
 import { wholeBody } from "@/lib/quick/todo";
 import { TODO_TAB_ID } from "@/lib/quick/todo-id";
 import { clockOffset } from "@/lib/sync/clock";
 import type { SyncEngine } from "@/lib/sync/engine";
-import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
+import {
+  UPDATE_BYTE_LIMIT,
+  acquireDoc,
+  flushDoc,
+  releaseDoc,
+  withDetachedDoc,
+  withStoredDoc,
+} from "@/lib/sync/docs";
+import { setNoteTrashed } from "@/lib/sync/mutations";
+import type { Stamp } from "@/lib/types";
 import { attachmentRefs, extractText } from "@/lib/sync/ydoc";
 
 /**
  * Quick note tabs put together: what the chosen tabs hold goes at the end of
- * the one shown, in the order the tabs are, and the chosen tabs close.
+ * the one shown, in the order the tabs are, and the chosen tabs are deleted
+ * for good. There is no 元に戻す: the dialog says so.
  *
- * All or nothing, as far as what is written goes. Each chosen tab is read
- * and copied apart first, and the copy checked against it (its words, and
- * each of its images with its reference); only then is the tab shown
- * written, in one change, and stored, and only then are the others closed.
- * A tab not ready (see {@link MergeRefusal}) stops it all, with nothing
- * written or closed. Nothing is ever in neither place: a tab changed after
- * it was copied (another window, another device) is left open, as is one
- * that could not be closed, said so, with 元に戻す for the rest; and
- * 元に戻す puts the tabs back before it takes anything out.
+ * Done online only, each step only once the one before it holds:
  *
- * A tab closed goes to the trash, as one closed by its × does, where the
- * trash page does not show it: 元に戻す (see {@link undoMerge}) is the way
- * back. Its images stay its note's files, which the server keeps while a
- * note shows them (convex/trash.ts purgeNote), as it does for a quick note
- * saved. What is added counts as written here (lib/quick/written-here): the
- * person put it there, and it is shown to them as it is.
+ * 1. Each tab is fetched whole, checked (see {@link MergeRefusal}), read as
+ *    storage holds it with what an open document has on top, and copied
+ *    apart, the copy checked against it (its words, and each of its images
+ *    with its reference). A tab not ready stops it all, nothing changed.
+ * 2. What is added to the tab shown is written in one change, refused
+ *    first if that change would be too large to send as one.
+ * 3. That change is waited on until the server has it (each of its stored
+ *    parts back from the server), for {@link STORED_WAIT_MS} at most. Not
+ *    in time, or the tab shown closed meanwhile: what was added is taken
+ *    out again, and nothing else is done.
+ * 4. Only then are the chosen tabs closed (lib/quick/draft closeTab: to the
+ *    trash, marked with what they held, lib/quick/closed). One changed since
+ *    it was copied is left open, all of it still its own.
+ * 5. And then deleted for good, the server told how far this device had
+ *    each as it copied it: one another device has written in past that, or
+ *    taken out of the trash, it does not delete (convex/trash.ts purge),
+ *    and it is put back among the tabs here. One not deleted for want of
+ *    the network is asked again by the repair pass (lib/vault/reconcile).
+ *
+ * What another device wrote in a chosen tab and had not sent is kept there
+ * as a tab of its own (lib/quick/rescue), and what it sends after the tab
+ * was closed opens it again (lib/quick/closed): put together, nothing is
+ * in neither place. A tab's images stay its note's files, which the server
+ * keeps while a note shows them (convex/trash.ts purgeNote), as the tab
+ * shown now does. What is added counts as written here
+ * (lib/quick/written-here): the person put it there, and it is shown to
+ * them as it is.
  *
  * A tab saved to a note is not put into another: what it holds is that
  * note's, and a tab follows the note it was saved to (lib/quick/locked-tabs
@@ -140,17 +167,26 @@ export async function cannotMerge(tabId: string, now = Date.now()): Promise<Merg
   return read.whole ? null : "unreadable";
 }
 
+/** How long, at most, what is added is waited on to be stored on the server. */
+export const STORED_WAIT_MS = 20_000;
+
 /**
- * What was put together, to undo it: the tab shown, the tabs closed (each
- * where it was among this device's, -1 for one not), and the blocks added.
+ * Why nothing was put together, the tabs ready: not online (step 3 could
+ * not be done); what would be added too large to send as one change; or
+ * not known to be stored on the server in time (what was added is taken
+ * out again).
  */
-export type Merged = { into: string; tabs: { id: string; at: number }[]; added: string[] };
+export type MergeFailure = "offline" | "tooLarge" | "notStored";
 
 export type MergeResult =
-  /** Done: `kept` the tabs put in but left open (changed since they were copied, or not closed). */
-  | { kind: "merged"; merged: Merged; kept: string[] }
+  /** Done: `closed` the tabs put in and closed; `kept` those put in but left open (changed meanwhile, written in elsewhere, or not closed). */
+  | { kind: "merged"; into: string; closed: string[]; kept: string[] }
   | { kind: "refused"; tabId: string; why: MergeRefusal }
-  | { kind: "intoRefused"; why: MergeIntoRefusal };
+  | { kind: "intoRefused"; why: MergeIntoRefusal }
+  | { kind: "failed"; why: MergeFailure };
+
+/** What the server is asked with: to delete tabs for good. */
+export type Purger = Pick<ConvexReactClient, "mutation">;
 
 /** A tab's words, whole, without the blank lines it begins or ends in. */
 const wordsOf = (doc: Y.Doc) => extractText(doc, Number.POSITIVE_INFINITY).trim();
@@ -174,23 +210,110 @@ function copiedWhole(from: Y.Doc, copy: Y.Doc): boolean {
 
 /** Where a tab's document has got to: changed since, it holds what a copy taken then does not. */
 const stateOf = (tabId: string) =>
-  withDetachedDoc(tabId, (doc) => Y.encodeStateVector(doc)).catch(() => null);
+  withStoredDoc(tabId, (doc) => Y.encodeStateVector(doc)).catch(() => null);
 
 const same = (a: Uint8Array | null, b: Uint8Array | null) =>
   a !== null && b !== null && a.length === b.length && a.every((byte, at) => byte === b[at]);
 
+const sameStamp = (a: Stamp, b: Stamp) => a.t === b.t && a.d === b.d;
+
+/** Whether the server can be asked now: the sync engine running, and the network there. */
+function online(engine: SyncEngine | null): boolean {
+  if (!engine) return false;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+  return engine.current.state !== "offline";
+}
+
+/** How large the one change adding the copies to a tab would be. */
+function addedSize(doc: Y.Doc, copies: readonly Y.Doc[]): number {
+  const scratch = new Y.Doc();
+  try {
+    Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
+    const before = Y.encodeStateVector(scratch);
+    appendQuickBodies(copies, scratch);
+    return Y.encodeStateAsUpdate(scratch, before).byteLength;
+  } finally {
+    scratch.destroy();
+  }
+}
+
+/**
+ * Whether the server has these stored parts (by localId): each back from
+ * it, waited on until `until`. One gone before it came back was refused.
+ */
+async function storedOnServer(localIds: readonly number[], until: number): Promise<boolean> {
+  const back = new Set<number>();
+  for (;;) {
+    const rows = await db().updates.bulkGet([...localIds]);
+    rows.forEach((row, at) => {
+      if (row?.pushed === 1) back.add(localIds[at]!);
+    });
+    if (localIds.every((id) => back.has(id))) return true;
+    if (rows.some((row, at) => !row && !back.has(localIds[at]!))) return false;
+    if (Date.now() >= until) return false;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+}
+
+/** Changes this device's own purges waiting to come back (see rescue-stash OwnPurge), one change at a time. */
+function changeOwnPurges(
+  change: (own: Record<string, OwnPurge>) => Record<string, OwnPurge>,
+): Promise<void> {
+  const database = db();
+  return database.transaction("rw", database.meta, async () => {
+    await setMeta(META.quickMergePurge, change(await ownPurges()));
+  });
+}
+
+const forgetOwnPurges = (ids: readonly string[]) =>
+  ids.length === 0
+    ? Promise.resolve()
+    : changeOwnPurges((own) =>
+        Object.fromEntries(Object.entries(own).filter(([id]) => !ids.includes(id))),
+      );
+
+/**
+ * Asks the server to delete these tabs for good, as they were put into
+ * another: a round at a time, while one gets anywhere. Those it did not
+ * delete for having been written in elsewhere, or taken out of the trash.
+ */
+async function askPurge(
+  client: Purger,
+  asked: Readonly<Record<string, OwnPurge>>,
+): Promise<string[]> {
+  const device = await deviceId();
+  const kept: string[] = [];
+  let ids = Object.keys(asked);
+  while (ids.length > 0) {
+    const result = await client.mutation(api.trash.purge, {
+      folderIds: [],
+      noteIds: ids,
+      trashedAt: Object.fromEntries(ids.map((id) => [id, asked[id]!.trashedAt])),
+      seen: Object.fromEntries(
+        ids.map((id) => [id, { through: asked[id]!.through, deviceId: device }]),
+      ),
+    });
+    kept.push(...result.kept);
+    // None of them reached: the repair pass asks again.
+    if (result.left.length === 0 || result.left.length >= ids.length) break;
+    ids = result.left;
+  }
+  return kept;
+}
+
 /**
  * Puts the tabs `from` (in the order given: the tabs') into the tab `into`,
- * and closes them. Each is fetched whole first, online; then all are
- * checked again, as they are now.
+ * and deletes them for good (see above).
  */
 export async function mergeTabs(
   userKey: string,
   into: string,
   from: readonly string[],
   engine: () => SyncEngine | null,
+  client: Purger,
 ): Promise<MergeResult> {
   const chosen = from.filter((id) => id !== into && id !== TODO_TAB_ID);
+  if (!online(engine())) return { kind: "failed", why: "offline" };
   await Promise.all([into, ...chosen].map((id) => wholeBody(id, engine)));
 
   const intoRefusal = await cannotMergeInto(into);
@@ -202,19 +325,30 @@ export async function mergeTabs(
   }
 
   // Each copied apart, and checked, before anything is written; with where
-  // it had got to, to see whether it changes before it is closed.
-  const copies: { id: string; copy: Y.Doc; state: Uint8Array }[] = [];
+  // it had got to, to see whether it changes before it is closed, and how
+  // far this device had it from the server, read first: what the copy holds
+  // is never less than that.
+  const copies: { id: string; copy: Y.Doc; state: Uint8Array; through: number }[] = [];
   for (const id of chosen) {
-    const read = await withDetachedDoc(id, (doc) => {
+    const through = (await db().bodies.get(id))?.throughSeq ?? 0;
+    const read = await withStoredDoc(id, (doc) => {
       const copy = copyOf(doc);
       return copiedWhole(doc, copy) ? { copy, state: Y.encodeStateVector(doc) } : null;
     }).catch(() => null);
     if (!read) return { kind: "refused", tabId: id, why: "unreadable" };
-    copies.push({ id, ...read });
+    copies.push({ id, through, ...read });
   }
   if (!(await holdsOwn(into)) && copies.every(({ copy }) => wordsOf(copy) === "")) {
     return { kind: "intoRefused", why: "empty" };
   }
+  // Too large to send as one change, it would never go, and the tabs would.
+  const size = await withStoredDoc(into, (doc) =>
+    addedSize(
+      doc,
+      copies.map(({ copy }) => copy),
+    ),
+  );
+  if (size >= UPDATE_BYTE_LIMIT) return { kind: "failed", why: "tooLarge" };
 
   const order = (await loadTabs(userKey)).ids;
   // Closed elsewhere meanwhile, or never made: what is written into it would
@@ -224,14 +358,23 @@ export async function mergeTabs(
   let added: string[] = [];
   let stored = false;
   try {
+    const database = db();
+    const before = new Set(await database.updates.where("noteId").equals(into).primaryKeys());
     added = appendQuickBodies(
       copies.map(({ copy }) => copy),
       doc,
     );
     await flushDoc(into);
-    // Still there as it was stored: or closed elsewhere meanwhile, taking
-    // what was added with it.
-    stored = await there(into);
+    const written = (await database.updates.where("noteId").equals(into).primaryKeys()).filter(
+      (id) => !before.has(id),
+    );
+    // On the server, and the tab still there as it is: or closed elsewhere
+    // meanwhile, taking what was added with it. Nothing added (empty tabs
+    // chosen), nothing to wait on.
+    stored =
+      (added.length === 0 ||
+        (written.length > 0 && (await storedOnServer(written, Date.now() + STORED_WAIT_MS)))) &&
+      (await there(into));
   } finally {
     // Not stored: taken out again, the tabs left as they were.
     if (!stored && added.length > 0) {
@@ -240,44 +383,91 @@ export async function mergeTabs(
     }
     await releaseDoc(into);
   }
-  if (!stored) return { kind: "intoRefused", why: "gone" };
+  if (!stored) {
+    return (await there(into))
+      ? { kind: "failed", why: "notStored" }
+      : { kind: "intoRefused", why: "gone" };
+  }
 
-  const tabs: Merged["tabs"] = [];
-  const left: string[] = [];
-  for (const { id, state } of copies) {
+  const closed: string[] = [];
+  const kept: string[] = [];
+  const asked: Record<string, OwnPurge> = {};
+  for (const { id, state, through } of copies) {
     // Changed since it was copied: left open, all of it still its own.
     if (!same(state, await stateOf(id))) {
-      left.push(id);
+      kept.push(id);
       continue;
     }
     try {
       await closeTab(userKey, id);
-      tabs.push({ id, at: order.indexOf(id) });
     } catch {
-      left.push(id);
+      // Looked at below: closed or not.
+    }
+    const note = await db().notes.get(id);
+    if (!note) {
+      // Opened a moment ago, its note not made yet: nothing in it, nothing to delete.
+      closed.push(id);
+    } else if (!note.purged && note.deletedAt !== null) {
+      closed.push(id);
+      asked[id] = { through, trashedAt: note.ts.trash, at: Date.now() };
+    } else {
+      kept.push(id);
+    }
+  }
+
+  if (Object.keys(asked).length > 0) {
+    // Kept first: as the deletion comes back, this device does not keep
+    // what it holds of them as tabs of their own (lib/quick/rescue-stash).
+    await changeOwnPurges((own) => ({ ...own, ...asked }));
+    const written = await askPurge(client, asked).catch(() => [] as string[]);
+    await forgetOwnPurges(written);
+    // Written in elsewhere, or out of the trash: back among the tabs, after
+    // those it came after (one not among this device's, only out of the trash).
+    for (const id of written) {
+      const was = order.indexOf(id);
+      const now = (await loadTabs(userKey)).ids;
+      const at =
+        was < 0
+          ? -1
+          : now.filter((other) => order.indexOf(other) < was && order.includes(other)).length;
+      await restoreTab(userKey, id, at).catch(() => undefined);
+      closed.splice(closed.indexOf(id), 1);
+      kept.push(id);
     }
   }
   // Closing may have shown another: the one written into stays shown.
   await showTab(userKey, into).catch(() => undefined);
-  return { kind: "merged", merged: { into, tabs, added }, kept: left };
+  return { kind: "merged", into, closed, kept };
 }
 
 /**
- * 元に戻す: the tabs closed put back, each where it was (one not this
- * device's, only out of the trash), and only then the blocks added taken
- * out of the tab shown, those still there: stopped between the two, what
- * was put together is in both, never in neither.
+ * The tabs this device put into another and has not seen deleted for good
+ * yet: asked again (the network failed as they were, say). One no longer in
+ * the trash as it was put there (opened again, lib/quick/closed) or gone
+ * already is let go of; one the server does not delete, written in
+ * elsewhere, is taken out of the trash.
  */
-export async function undoMerge(userKey: string, merged: Merged): Promise<void> {
-  for (const { id, at } of [...merged.tabs].sort((a, b) => a.at - b.at)) {
-    await restoreTab(userKey, id, at);
+export async function settleMergePurges(client: Purger): Promise<void> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  const own = await ownPurges();
+  const asked: Record<string, OwnPurge> = {};
+  const done: string[] = [];
+  for (const [id, entry] of Object.entries(own)) {
+    const note = await db().notes.get(id);
+    if (
+      !note ||
+      note.purged ||
+      note.deletedAt === null ||
+      !sameStamp(note.ts.trash, entry.trashedAt)
+    ) {
+      done.push(id);
+      continue;
+    }
+    asked[id] = entry;
   }
-  const doc = await acquireDoc(merged.into);
-  try {
-    removeBlocks(doc, merged.added);
-    await flushDoc(merged.into);
-  } finally {
-    await releaseDoc(merged.into);
-  }
-  await showTab(userKey, merged.into).catch(() => undefined);
+  await forgetOwnPurges(done);
+  if (Object.keys(asked).length === 0) return;
+  const written = await askPurge(client, asked);
+  await forgetOwnPurges(written);
+  for (const id of written) await setNoteTrashed(id, false);
 }
