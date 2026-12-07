@@ -51,6 +51,11 @@ const h = vi.hoisted(() => ({
   move: vi.fn(),
   trash: vi.fn(),
   makeTab: vi.fn(),
+  /** Where syncing stands, as the tabs are told. */
+  synced: { lastSyncAt: 1 as number | null, catchingUp: false },
+  /** The tab whose note the quick note last waited for. */
+  waitedFor: null as string | null,
+  whole: vi.fn(async () => {}),
   flush: vi.fn(),
   /** The document of the tab shown, as its editor has it. */
   doc: null as unknown as import("yjs").Doc,
@@ -67,16 +72,23 @@ vi.mock("@/components/providers/sync-provider", () => ({
   useSync: () => ({ me: h.me }),
   useStorageUsage: () => h.me,
   // For moving lines into the Todo (lib/quick/todo-move).
-  useSyncStatusStore: () => ({ get: () => ({ lastSyncAt: 1, catchingUp: false }) }),
+  useSyncStatusStore: () => ({ get: () => h.synced }),
   useSyncEngine: () => () => null,
 }));
 vi.mock("@/lib/sync/mutations", () => ({ createNote: h.createNote, moveNote: h.move, setNoteTrashed: h.trash }));
-vi.mock("@/lib/quick/tabs", async (original) => ({
-  ...(await original<typeof import("@/lib/quick/tabs")>()),
-  makeTabNote: h.makeTab,
-}));
+vi.mock("@/lib/quick/tabs", async (original) => {
+  const tabs = await original<typeof import("@/lib/quick/tabs")>();
+  return {
+    ...tabs,
+    makeTabNote: h.makeTab,
+    waitForTabs: (...args: Parameters<typeof tabs.waitForTabs>) => {
+      h.waitedFor = args[0];
+      return tabs.waitForTabs(...args);
+    },
+  };
+});
 // All of a tab's note here at once: no server to wait for.
-vi.mock("@/lib/quick/todo", () => ({ wholeBody: async () => {} }));
+vi.mock("@/lib/quick/todo", () => ({ wholeBody: h.whole }));
 // In a browser, the desktop app's reminders are not followed (useShellReminders): "skip".
 vi.mock("convex/react", () => ({ useConvex: () => ({}), useQuery: () => undefined }));
 // The editor, as a field of lines: each a paragraph of the tab's document,
@@ -369,6 +381,9 @@ beforeEach(async () => {
   h.release.mockReset().mockResolvedValue(undefined);
   h.flush.mockReset().mockResolvedValue(undefined);
   // A tab's note, as makeTabNote makes one: hidden, synced, here at once.
+  h.synced = { lastSyncAt: 1, catchingUp: false };
+  h.waitedFor = null;
+  h.whole.mockReset().mockResolvedValue(undefined);
   h.makeTab.mockReset().mockImplementation(async (noteId: string) => {
     await db().notes.put({ noteId, deletedAt: null, purged: false, preview: "", lastUpdateSeq: 0, snapshotSeq: 0 } as never);
   });
@@ -869,6 +884,21 @@ describe("the quick note's tabs", () => {
     expect(selected()).toBe("一つ目");
     await pause();
     expect(await tabTexts(ME)).toEqual(["一つ目\n本文", "二つ目"]);
+  });
+
+  test("a tab whose note comes in from another device while this one catches up is read whole, not made anew", async () => {
+    h.synced = { lastSyncAt: null, catchingUp: false };
+    await render();
+    const noteId = h.waitedFor!;
+    expect(h.makeTab).not.toHaveBeenCalled();
+    // Written in on another device: edits on the server.
+    await db().notes.put({ noteId, deletedAt: null, purged: false, preview: "", lastUpdateSeq: 3, snapshotSeq: 0 } as never);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    await settle();
+    expect(h.makeTab).not.toHaveBeenCalled();
+    expect(h.whole).toHaveBeenCalledWith(noteId, expect.anything(), expect.any(Function));
   });
 
   test("a tab saved stays as it is; closed then, nothing is asked", async () => {

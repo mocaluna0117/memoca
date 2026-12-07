@@ -854,15 +854,19 @@ function Capture({
     let current = true;
     let held: Y.Doc | null = null;
     void (async () => {
-      const row = await db().notes.get(noteId);
+      let row = await db().notes.get(noteId);
       if (!row) {
         // Made once this device has caught up: on one new to the account, the
         // account's tabs come in and this one goes, never made.
         if (await waitForTabs(noteId, syncStatus, () => !current)) await makeTabNote(noteId);
         if (!current) return;
+        // Or it came in meanwhile, written on another device.
+        row = await db().notes.get(noteId);
       }
       // One the server has edits of (written on another device): all of them first.
-      else if (row.lastUpdateSeq > 0 || row.snapshotSeq > 0) await wholeBody(noteId, syncEngine, () => !current);
+      if (row && (row.lastUpdateSeq > 0 || row.snapshotSeq > 0)) {
+        await wholeBody(noteId, syncEngine, () => !current);
+      }
       const body = await acquireDoc(noteId);
       if (!current) {
         void releaseDoc(noteId);
