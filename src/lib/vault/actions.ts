@@ -359,9 +359,11 @@ async function unlockOnce(
   if (!body || body.throughSeq !== note.lastUpdateSeq) {
     return { status: "skipped", reason: "behind" };
   }
-  // A folder's unlock goes by the note's record, in its sealed body: until
-  // that body is here, what is here is only what it was before its lock.
-  if (forFolder && body.keyEpoch !== note.keyEpoch) {
+  // Until its sealed body is here, what is here is only what it was before
+  // its lock: unlocked from that, what was written under the lock elsewhere
+  // would be written over. A folder's unlock goes by the note's record, in
+  // that body, too.
+  if (body.keyEpoch !== note.keyEpoch) {
     return { status: "skipped", reason: "behind" };
   }
   // A folder's unlock takes off only what its lock keeps locked, by the

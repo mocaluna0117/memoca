@@ -17,7 +17,7 @@ import {
 import { createFolder, createNote, moveFolder, moveNote } from "@/lib/sync/mutations";
 import { FRAGMENT } from "@/lib/sync/ydoc";
 import type { Note } from "@/lib/types";
-import { lockNote } from "@/lib/vault/actions";
+import { lockNote, unlockNote } from "@/lib/vault/actions";
 import {
   lockFolder,
   lockUncovered,
@@ -640,6 +640,25 @@ describe("a folder's unlock goes by each note's sealed record", () => {
     expect(body.keyEpoch).toBeLessThan(epoch);
 
     await unlockFolder(server.client, null, work);
+    expect(unlocked(server)).toEqual([]);
+    expect((await db().notes.get(diary))!.locked).toBe(true);
+  });
+
+  test("locked elsewhere, its sealed body not here yet: not unlocked by hand from what was here before either", async () => {
+    const server = acceptingServer();
+    const diary = await noteWith(null, "日記", "ひみつ");
+    const plain = (await db().notes.get(diary))!;
+    // Locked by hand elsewhere: the lock's row, and none of its sealed body.
+    const epoch = plain.keyEpoch + 1;
+    const { wrapped } = await vault.createNoteKey(diary, epoch);
+    await keepingSealed(diary, () =>
+      serverSays(diary, { locked: true, keyEpoch: epoch, wrappedKey: wrapped }),
+    );
+    await db().notes.put({ ...(await db().notes.get(diary))!, wrappedKey: wrapped });
+    expect((await db().bodies.get(diary))!.keyEpoch).toBeLessThan(epoch);
+
+    // Unlocked from that, what was written under the lock elsewhere would be written over.
+    expect(await unlockNote(server.client, diary)).toEqual({ status: "skipped", reason: "behind" });
     expect(unlocked(server)).toEqual([]);
     expect((await db().notes.get(diary))!.locked).toBe(true);
   });
