@@ -377,6 +377,43 @@ describe("purging a note whose words went into another (a quick note tab put int
       ).toMatchObject({ status: "rejected", reason: "unknownNote" });
     });
 
+    test("with nothing just before the deletion (no file on its way): held there, told it is caught up", async () => {
+      const t = setup();
+      const as = await signedIn(t);
+      await as.mutation(api.sync.push, { deviceId: "device-1", ops: [noteOp("c0", "n0")] });
+      const through = await writtenThenTrashed(as);
+      await as.mutation(api.trash.purge, {
+        folderIds: [],
+        noteIds: ["n1"],
+        trashedAt: { n1: stamp(3000) },
+        seen: { n1: { through, deviceId: "device-1" } },
+      });
+      await as.mutation(api.sync.push, { deviceId: "device-1", ops: [noteOp("c2", "n2")] });
+      const tomb = await t.run(async (ctx) =>
+        (await ctx.db.query("notes").collect()).find((n) => n.noteId === "n1")!,
+      );
+      for (const limit of [undefined, 1]) {
+        let since = 0;
+        let rounds = 0;
+        for (;;) {
+          const page = (await as.query(api.sync.pull, { since, limit, deviceId: "device-2" }))!;
+          rounds += 1;
+          expect(page.notes.every((n) => n.seq < tomb.seq)).toBe(true);
+          // Asked again from where it is only while it is not caught up.
+          if (page.complete && page.cursor === since) break;
+          expect(page.cursor > since || page.complete).toBe(true);
+          if (page.complete) {
+            since = page.cursor;
+            continue;
+          }
+          expect(page.cursor).toBeGreaterThan(since);
+          since = page.cursor;
+          expect(rounds).toBeLessThan(20);
+        }
+        expect(since).toBe(tomb.seq - 1);
+      }
+    });
+
     test("paged from the start a row at a time: held at the same place, nothing past it", async () => {
       const t = setup();
       const as = await signedIn(t);

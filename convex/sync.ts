@@ -158,11 +158,13 @@ export const pull = query({
         cursor = Math.min(cursor, page.rows[page.rows.length - 1]!.seq);
       }
     }
-    if (!Number.isFinite(cursor)) cursor = Math.max(maxSeen, since);
-
-    // Held (see heldForOlder): no further than just before it.
-    const held = heldAt !== undefined && heldAt - 1 <= cursor ? heldAt - 1 : undefined;
+    // Held (see heldForOlder), with no table's page full: every table was
+    // read whole up to it, so the cursor goes to just before it (not only
+    // as far as the last row read, past which nothing would ever come, and
+    // which the client would ask from again at once, for ever).
+    const held = heldAt !== undefined && !Number.isFinite(cursor) ? heldAt - 1 : undefined;
     if (held !== undefined) cursor = held;
+    else if (!Number.isFinite(cursor)) cursor = Math.max(maxSeen, since);
 
     const upTo = <T extends { seq: number }>(rows: T[]) => rows.filter((r) => r.seq <= cursor);
 

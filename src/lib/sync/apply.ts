@@ -220,6 +220,9 @@ export async function applyBatch(
         await database.folders.put(local ? mergeFolder(local, remote) : toFolder(remote));
       }
 
+      // Notes deleted for good in this batch: what is still to be sent of
+      // them goes, once they all are (below).
+      const purgedNotes = new Set<string>();
       for (const remote of batch.notes) {
         if (remote.purged) {
           if (await stashUnsent(remote.noteId, remote.purgedFor)) rescued.push(remote.noteId);
@@ -228,10 +231,7 @@ export async function applyBatch(
           marks = undefined;
           await database.notes.delete(remote.noteId);
           await database.updates.where("noteId").equals(remote.noteId).delete();
-          // What is still to be sent of it, refused if sent (set aside by
-          // an older version of the app, which the server held back from
-          // learning of this, convex/sync heldForOlder): it goes too.
-          await database.outbox.filter((entry) => entry.entityId === remote.noteId).delete();
+          purgedNotes.add(remote.noteId);
           await database.snapshots.delete(remote.noteId);
           await database.bodies.delete(remote.noteId);
           // A lock this device set out to make goes with it: a note made
@@ -294,6 +294,14 @@ export async function applyBatch(
 
       // Notes whose unlock is held: their body as the unlock left it is not fetched.
       const held = new Set(Object.keys(await heldUnlocks()));
+      // What is still to be sent of a note deleted for good, refused if
+      // sent (set aside by an older version of the app, which the server
+      // held back from learning of it, convex/sync heldForOlder): it goes
+      // with the note. Looked through once for the batch.
+      if (purgedNotes.size > 0) {
+        await database.outbox.filter((entry) => purgedNotes.has(entry.entityId)).delete();
+      }
+
       for (const remote of batch.updates) {
         const own = await database.updates.where("opId").equals(remote.opId).first();
         if (own) {
