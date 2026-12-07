@@ -666,6 +666,18 @@ describe("a folder's unlock goes by each note's sealed record", () => {
     await releaseDoc(diary);
     expect((await db().bodies.get(diary))!.keyEpoch).toBeLessThan(epoch);
     expect(await unlockNote(server.client, diary)).toEqual({ status: "skipped", reason: "behind" });
+
+    // Nor with no body here at all when it is typed in, the edit then back from the server.
+    await db().bodies.delete(diary);
+    const again = await acquireDoc(diary);
+    again.getMap("scratch").set("typed", 2);
+    await flushDoc(diary);
+    await releaseDoc(diary);
+    const seq = (await db().notes.get(diary))!.lastUpdateSeq + 5;
+    await db().notes.update(diary, { lastUpdateSeq: seq });
+    await db().bodies.update(diary, { throughSeq: seq });
+    expect((await db().bodies.get(diary))!.keyEpoch).toBeLessThan(epoch);
+    expect(await unlockNote(server.client, diary)).toEqual({ status: "skipped", reason: "behind" });
     expect(unlocked(server)).toEqual([]);
     expect((await db().notes.get(diary))!.locked).toBe(true);
   });

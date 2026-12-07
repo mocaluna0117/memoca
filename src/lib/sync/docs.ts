@@ -399,10 +399,12 @@ async function write(handle: Handle, merged: Uint8Array): Promise<"stored" | "ke
   };
   await database.transaction("rw", database.bodies, async () => {
     if ((await database.bodies.update(handle.noteId, body)) === 0) {
+      // A locked note's first row here is not its sealed body either: under
+      // no epoch, so that body is still fetched whole and waited for.
       await database.bodies.put({
         noteId: handle.noteId,
         throughSeq: 0,
-        keyEpoch: note.keyEpoch,
+        keyEpoch: note.locked ? -1 : note.keyEpoch,
         ...body,
       });
     }
