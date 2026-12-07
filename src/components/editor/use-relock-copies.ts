@@ -70,8 +70,7 @@ export function useRelockCopies({
       void pass(client, noteId, { allowance: figures.current() ?? null })
         .then(async (outcome) => {
           if (!alive) return;
-          if (locked) setWaiting([]);
-          else if (outcome.unconfirmed > 0) {
+          if (outcome.unconfirmed > 0) {
             const files = await unconfirmedFiles(noteId);
             if (alive) setWaiting(files);
           } else if (outcome.pending === 0) {
@@ -123,15 +122,17 @@ export function useRelockCopies({
   const decline = useCallback(() => {
     setDeclined((had) => new Set([...had, ...shown.map((file) => file.attachmentId)]));
   }, [shown]);
-  return { files: shown, allow, decline };
+  return { files: shown, locked, allow, decline };
 }
 
 /** A file a note is waiting to be told it may have a plaintext copy of. */
 export type WaitingFile = { attachmentId: string; name: string };
 
-/** What a note asks about its plaintext copies, and the answers. */
+/** What a note asks about copies of its own, and the answers. */
 export type PlainCopyQuestion = {
   files: WaitingFile[];
+  /** The note is locked: the copy would be encrypted, not plaintext. */
+  locked: boolean;
   allow: () => Promise<void>;
   decline: () => void;
 };

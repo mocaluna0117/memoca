@@ -8,7 +8,12 @@ import { prepareVault, vault } from "@/lib/crypto/vault";
 import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { flushUploads, refFor, revokeResolvedUrls } from "@/lib/media/attachments";
-import { forgetRelockState, plainCopies, unconfirmedFiles } from "@/lib/media/relock-copies";
+import {
+  forgetRelockState,
+  plainCopies,
+  relockCopies,
+  unconfirmedFiles,
+} from "@/lib/media/relock-copies";
 import { acquireDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
 import { createFolder, createNote } from "@/lib/sync/mutations";
 import { FRAGMENT, attachmentRefs } from "@/lib/sync/ydoc";
@@ -337,6 +342,22 @@ describe("giving a note that is not locked its own copy of an encrypted file", (
     expect((await db().attachments.toArray()).map((row) => row.attachmentId)).toEqual(["fromA"]);
     await db().notes.update("b", { locked: false });
     expect(await refsOf("b")).toEqual(["fromA"]);
+  });
+
+  test("a locked note showing another locked note's file nobody here brought asks too, and copies once said yes", async () => {
+    const other = await lockedNote();
+    await sealedFile("docx", "a", { mime: "application/msword", name: "契約.doc" });
+    await writeBody(other, [refFor("docx")]);
+    expect(await relockCopies(server.client, other)).toEqual({ ...NONE, unconfirmed: 1 });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await refsOf(other)).toEqual(["docx"]);
+    // Any type: a locked note holds what a plain one cannot.
+    expect(await unconfirmedFiles(other)).toEqual([{ attachmentId: "docx", name: "契約.doc" }]);
+
+    await consentToPlainCopies(other, ["docx"]);
+    expect(await unconfirmedFiles(other)).toEqual([]);
+    expect(await relockCopies(server.client, other)).toEqual({ ...NONE, copied: 1 });
+    expect(await refsOf(other)).not.toContain("docx");
   });
 
   test("no copy of a file nobody here put in the note: nothing read or staged, and the note asks", async () => {

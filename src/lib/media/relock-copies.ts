@@ -374,12 +374,14 @@ async function planCopies(
       // someone here said, as for a plain copy (see plain-consent). The
       // reference may be one the server wrote into a plain note before it
       // was locked: a copy would be this note's own, and go back to
-      // plaintext with it. Without that, it stays the other note's.
+      // plaintext with it. Until then it stays the other note's, and the
+      // note asks (see unconfirmedFiles).
       if (
         !plain &&
         row.locked &&
         !(await plainCopyConsented(noteId, row.attachmentId, row.wrappedKey))
       ) {
+        outcome.unconfirmed += 1;
         continue;
       }
       const leave = (why: "pending" | "tooLarge") => {
@@ -520,18 +522,19 @@ export async function plainCopies(
 }
 
 /**
- * The files kept encrypted a note that is not locked shows, with their
- * names, that it would be given a plaintext copy of but for nobody here
- * having said it may (see plain-consent): for the note to ask. Names are
- * those sealed with each file, which only the vault can read; none with it
- * closed.
+ * The files kept encrypted that a note shows, with their names, that it
+ * would be given a copy of its own but for nobody here having said it may
+ * (see plain-consent): for the note to ask. A note that is not locked would
+ * get a plaintext copy; a locked one, an encrypted copy of another locked
+ * note's file. Names are those sealed with each file, which only the vault
+ * can read; none with it closed.
  */
 export async function unconfirmedFiles(
   noteId: string,
 ): Promise<{ attachmentId: string; name: string }[]> {
   if (!vault.isUnlocked) return [];
   const note = await db().notes.get(noteId);
-  if (!note || note.locked) return [];
+  if (!note) return [];
   const ids = await withDetachedDoc(noteId, (doc) => attachmentRefs(doc));
   const found: { attachmentId: string; name: string }[] = [];
   for (const file of await foreignFiles(noteId, ids)) {
@@ -540,9 +543,9 @@ export async function unconfirmedFiles(
     if (await plainCopyConsented(noteId, row.attachmentId, row.wrappedKey)) continue;
     // Named only by what was sealed with it: the row's name is the server's
     // word. One whose sealed name does not open is not asked about (and not
-    // copied either, see planCopies).
+    // copied either, see planCopies). A locked note holds any type.
     const meta = await sealedMeta(row).catch(() => null);
-    if (!meta || !PLAIN_TYPES.includes(meta.mime)) continue;
+    if (!meta || (!note.locked && !PLAIN_TYPES.includes(meta.mime))) continue;
     found.push({ attachmentId: row.attachmentId, name: meta.name });
   }
   return found;
