@@ -256,26 +256,28 @@ async function settleHere(): Promise<number> {
 /**
  * Whether the vault vouches for a file row being a locked note's own: sealed,
  * its key opens with the vault, and its sealed name and type open with that
- * key and, for a file sealed since they say which note, say this one.
+ * key and, for a file sealed since they say which note, say this one
+ * ("sealed"). An older file, whose sealed name and type name no note, is
+ * the note's on its row's word alone ("row"): the server's to write, so it
+ * keeps the file from being copied but gives no leave to copy it.
  */
-async function vouchedAs(row: Attachment, noteId: string): Promise<boolean> {
-  if (!row.locked || !row.wrappedKey || row.noteId !== noteId) return false;
-  if (row.status !== "committed" || row.deletedAt !== null) return false;
+async function vouchedAs(row: Attachment, noteId: string): Promise<"sealed" | "row" | null> {
+  if (!row.locked || !row.wrappedKey || row.noteId !== noteId) return null;
+  if (row.status !== "committed" || row.deletedAt !== null) return null;
   try {
     const key = await vault.attachmentKey(row.attachmentId, row.wrappedKey);
-    if (row.metaSealed) {
-      const raw = await open(
-        key,
-        new Uint8Array(row.metaSealed.ct),
-        new Uint8Array(row.metaSealed.iv),
-        ctx.attachmentMeta(row.attachmentId),
-      );
-      const meta = JSON.parse(new TextDecoder().decode(raw)) as { noteId?: string };
-      if (meta.noteId !== undefined && meta.noteId !== noteId) return false;
-    }
-    return true;
+    if (!row.metaSealed) return "row";
+    const raw = await open(
+      key,
+      new Uint8Array(row.metaSealed.ct),
+      new Uint8Array(row.metaSealed.iv),
+      ctx.attachmentMeta(row.attachmentId),
+    );
+    const meta = JSON.parse(new TextDecoder().decode(raw)) as { noteId?: string };
+    if (meta.noteId === undefined) return "row";
+    return meta.noteId === noteId ? "sealed" : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -338,13 +340,19 @@ async function readAndFill(note: Note): Promise<string[]> {
   const missing = refs.filter((id) => !own.has(id));
   if (missing.length === 0) return files;
   const vouched: string[] = [];
+  const onRowsWord: string[] = [];
   for (const row of await db().attachments.bulkGet(missing)) {
-    if (row && (await vouchedAs(row, note.noteId))) vouched.push(row.attachmentId);
+    const said = row ? await vouchedAs(row, note.noteId) : null;
+    if (said === "sealed") vouched.push(row!.attachmentId);
+    else if (said === "row") onRowsWord.push(row!.attachmentId);
   }
-  if (vouched.length === 0) return files;
-  const sealed = await sealFiles(recordKey, vouched);
+  if (vouched.length + onRowsWord.length === 0) return files;
+  const sealed = new Map([
+    ...(await sealFiles(recordKey, vouched)),
+    ...(await sealFiles(recordKey, onRowsWord, { onRowsWord: true })),
+  ]);
   if (!(await editFromStorage(note.noteId, (doc) => addSealedFiles(doc, sealed)))) return files;
-  return [...files, ...vouched];
+  return [...files, ...vouched, ...onRowsWord];
 }
 
 let indexing: Promise<boolean> | null = null;

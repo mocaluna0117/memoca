@@ -35,6 +35,7 @@ import {
   sealFiles,
   sealedFileOwners,
   sealedFilesIn,
+  sealedFilesSaid,
 } from "@/lib/vault/sealed-record";
 import { fakeConvex } from "./helpers/fake-convex";
 import { FAST_ARGON, seedInbox } from "./helpers/seed";
@@ -546,8 +547,10 @@ describe("a locked note's own files, by its sealed record", () => {
   test("notes locked before records were kept: their files written in only where the vault vouches for them", async () => {
     const noteId = await lockedNote();
     const otherId = await lockedNote();
-    await show(noteId, "real", "forged", "elsewhere", "named-other");
+    await show(noteId, "real", "said", "forged", "elsewhere", "named-other");
+    // An old file, its sealed name and type naming no note; and one naming this one.
     await sealedFile("real", noteId, "REAL");
+    await sealedFile("said", noteId, "SAID", noteId);
     await plainFile("forged", noteId, "FORGED");
     // Sealed, but another note's by its row, or by what was sealed with it.
     await sealedFile("elsewhere", otherId, "OTHER");
@@ -556,7 +559,12 @@ describe("a locked note's own files, by its sealed record", () => {
     await db().bodies.update(noteId, { throughSeq: note.lastUpdateSeq, keyEpoch: note.keyEpoch });
 
     expect(await indexSealedFiles()).toBe(true);
-    expect(await recorded(noteId)).toEqual(["real"]);
+    expect((await recorded(noteId)).sort()).toEqual(["real", "said"]);
+    // The old one on its row's word alone, which the server writes: no leave to copy it by.
+    const recordKey = await keyOf(noteId);
+    expect(await withDetachedDoc(noteId, (doc) => sealedFilesSaid(doc, recordKey))).toEqual([
+      "said",
+    ]);
     // Once on this device for how far the note reaches: not written again.
     const written = await db().updates.where("noteId").equals(noteId).count();
     expect(await indexSealedFiles()).toBe(true);

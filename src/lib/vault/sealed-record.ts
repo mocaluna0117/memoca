@@ -106,8 +106,17 @@ export function setLockedBy(doc: Y.Doc, by: SealedEntry): void {
 }
 
 /**
+ * What a `file:` entry says of a file the repair pass took for the note's on
+ * its row's word alone (an old file, its sealed name and type naming no
+ * note: record-writes readAndFill): the note's for keeping it from being
+ * copied, never for giving leave to copy it ({@link sealedFilesSaid}).
+ */
+const ROW_SAID = "row:";
+
+/**
  * The files the note says are its own, sealed: each entry that opens as
- * this note's, and each there that does not open at all.
+ * this note's (on its row's word too), and each there that does not open at
+ * all.
  */
 export async function sealedFilesIn(doc: Y.Doc, k: RecordKey): Promise<string[]> {
   const entries: [string, unknown][] = [];
@@ -117,7 +126,9 @@ export async function sealedFilesIn(doc: Y.Doc, k: RecordKey): Promise<string[]>
   const found: string[] = [];
   for (const [entry, value] of entries) {
     const said = await openEntry(k, entry, value);
-    if (said === null || said === k.noteId) found.push(entry.slice(FILE.length));
+    if (said === null || said === k.noteId || said === ROW_SAID + k.noteId) {
+      found.push(entry.slice(FILE.length));
+    }
   }
   return found;
 }
@@ -140,14 +151,19 @@ export async function sealedFilesSaid(doc: Y.Doc, k: RecordKey): Promise<string[
   return found;
 }
 
-/** `file:` entries, sealed, to write with {@link addSealedFiles}. */
+/**
+ * `file:` entries, sealed, to write with {@link addSealedFiles}. `onRowsWord`:
+ * for files taken for the note's on their rows' word alone (see ROW_SAID).
+ */
 export async function sealFiles(
   k: RecordKey,
   attachmentIds: Iterable<string>,
+  { onRowsWord = false }: { onRowsWord?: boolean } = {},
 ): Promise<Map<string, SealedEntry>> {
+  const value = onRowsWord ? ROW_SAID + k.noteId : k.noteId;
   const sealed = new Map<string, SealedEntry>();
   for (const id of attachmentIds) {
-    if (!sealed.has(id)) sealed.set(id, await sealEntry(k, FILE + id, k.noteId));
+    if (!sealed.has(id)) sealed.set(id, await sealEntry(k, FILE + id, value));
   }
   return sealed;
 }
