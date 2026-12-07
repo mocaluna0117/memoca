@@ -210,6 +210,64 @@ async function longPress(page: Page, name: string) {
   await cdp.detach();
 }
 
+test.describe("pinning a folder, on a computer", () => {
+  test.beforeEach(({}, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop", "a mouse");
+  });
+
+  /** The folders in the sidebar, top to bottom, those pinned marked 📌. */
+  const folders = (page: Page) =>
+    page
+      .locator("aside [data-folder-row]")
+      .filter({ visible: true })
+      .evaluateAll((rows) =>
+        rows.map(
+          (each) =>
+            `${each.querySelector(".lucide-pin") ? "📌" : ""}${each.querySelector(".truncate")?.textContent}`,
+        ),
+      );
+
+  /** Pins or unpins a folder by its row's … menu. */
+  async function pinFolder(page: Page, name: string, item: string) {
+    const panel = await folderPanel(page);
+    await panel.getByRole("button", { name: `${name} の操作` }).click();
+    await page.getByRole("menuitem", { name: item, exact: true }).click();
+  }
+
+  test("its menu puts it first among its siblings, under Inbox, with a pin, on every device, and takes it back", async ({
+    page,
+    browser,
+  }) => {
+    const email = await signUp(page);
+    await openApp(page);
+    for (const name of ["旅行", "仕事", "趣味"]) await addFolder(page, name);
+    const before = await folders(page);
+    expect(before).toHaveLength(4);
+    const [inbox, ...others] = before;
+    const last = others.at(-1)!;
+
+    await pinFolder(page, last, "ピン留め");
+    const pinned = [inbox, `📌${last}`, ...others.slice(0, -1)];
+    await expect.poll(() => folders(page)).toEqual(pinned);
+
+    // Another device, and this one loaded again: the same.
+    await waitForSynced(page);
+    const other = await browser.newPage();
+    await signIn(other, email);
+    await openApp(other);
+    await expect.poll(() => folders(other), { timeout: 30_000 }).toEqual(pinned);
+    await page.reload();
+    await expect.poll(() => folders(page), { timeout: 25_000 }).toEqual(pinned);
+
+    // Taken back: where it was, here and there.
+    await pinFolder(page, last, "ピン留めを外す");
+    await expect.poll(() => folders(page)).toEqual(before);
+    await waitForSynced(page);
+    await expect.poll(() => folders(other), { timeout: 30_000 }).toEqual(before);
+    await other.close();
+  });
+});
+
 test("on a phone, a long press pins a note, and ピン留め in the drawer lists it", async ({
   page,
 }, testInfo) => {
