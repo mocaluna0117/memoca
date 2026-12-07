@@ -10,7 +10,7 @@ import { appendQuickBody, quickKey, replaceImageUrls } from "@/lib/quick/body";
 import { newTabId } from "@/lib/quick/draft";
 import { type RescueStash, rescueKey } from "@/lib/quick/rescue-stash";
 import { makeTabNote, readSaved, writeSaved } from "@/lib/quick/tabs";
-import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
+import { acquireDoc, flushDoc, releaseDoc } from "@/lib/sync/docs";
 import { attachmentRefs, extractText } from "@/lib/sync/ydoc";
 
 /**
@@ -112,9 +112,11 @@ async function rescue(first: RescueStash, token: string): Promise<string | null>
     stash = next;
   };
 
-  if (!(await toRescue(stash))) {
-    await dropFiles(stash.noteId);
-    await change(stash.noteId, token, () => null);
+  // Decided once, before anything is made: taken up again, it is made on
+  // (one saved to a note locked since is then that note's tab, which the
+  // repair pass sees to, lib/quick/locked-tabs).
+  if (!stash.tabId && !(await toRescue(stash))) {
+    if (await change(stash.noteId, token, () => null)) await dropFiles(stash.noteId);
     return null;
   }
 
@@ -139,8 +141,12 @@ async function rescue(first: RescueStash, token: string): Promise<string | null>
     await keep({ ...stash, files: { ...stash.files, [from]: ref } });
   }
 
-  // Its body, with its files' new references, written once.
-  if (!(await withDetachedDoc(tabId, holds))) {
+  // Its body, with its files' new references, written once: so marked,
+  // not told by what the tab holds (written in meanwhile, it would not be).
+  // Stopped between the two, it is written twice, never not at all.
+  if (!stash.written) {
+    // Still this window's to write.
+    await keep(stash);
     const all = build(stash, false);
     try {
       replaceImageUrls(all, new Map(Object.entries(stash.files ?? {})));
@@ -158,10 +164,11 @@ async function rescue(first: RescueStash, token: string): Promise<string | null>
     } finally {
       all.destroy();
     }
+    await keep({ ...stash, written: true });
   }
 
-  await dropFiles(stash.noteId);
-  await change(stash.noteId, token, () => null);
+  // Its old files let go of only while this window still held it.
+  if (await change(stash.noteId, token, () => null)) await dropFiles(stash.noteId);
   return tabId;
 }
 

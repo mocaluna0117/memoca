@@ -311,6 +311,58 @@ describe("what else a tab deleted so held here", () => {
     );
     expect(await getMeta(rescueKey(id), null)).toBeNull();
   });
+
+  /** A tab with an image pasted here and not sent, and a line not sent, deleted so; its rescue stopped after the new tab was made. */
+  async function stoppedPartWay(): Promise<{ id: string; made: string }> {
+    const id = await tab(["牛乳"]);
+    const ref = await stageUpload({
+      noteId: id,
+      file: new File([], "写真.webp", { type: "image/webp" }),
+      prepared: { blob: new Blob([new Uint8Array(10)]), mime: "image/webp", width: 1, height: 1 },
+    });
+    const doc = await acquireDoc(id);
+    appendParagraphs(doc, ["オフラインで書いた"]);
+    appendBlocks(doc, [{ kind: "image", url: ref, name: "写真.webp" }]);
+    await flushDoc(id);
+    await releaseDoc(id);
+    await applyBatch(purgeOf(id, "merge") as never);
+    const table = db().pendingUploads;
+    const failing = vi
+      .spyOn(table, "put")
+      .mockImplementation(() => Promise.reject(new Error("disk full")) as never);
+    expect(await settleRescues()).toEqual([]);
+    failing.mockRestore();
+    const [made] = await otherTabs(id);
+    return { id, made: made!.noteId };
+  }
+
+  test("stopped part way, the new tab written in meanwhile: what was kept is still put in it", async () => {
+    const { id, made } = await stoppedPartWay();
+    await write(made, ["メモ"], false);
+    expect(await settleRescues()).toEqual([made]);
+    const text = await withDetachedDoc(made, extractText);
+    expect(text).toContain("メモ");
+    expect(text).toContain("オフラインで書いた");
+    expect(await withDetachedDoc(made, imageUrls)).toHaveLength(1);
+    expect(await getMeta(rescueKey(id), null)).toBeNull();
+  });
+
+  test("stopped part way, its saved-to note locked since: made on, as that note's tab", async () => {
+    const id = await tab(["口座"]);
+    const noteId = await createNote({ folderId: null, title: "", kind: "quick" });
+    const doc = await acquireDoc(id);
+    writeSaved(doc, { noteId, text: "口座", folderId: null, images: [] });
+    appendParagraphs(doc, ["書き足した"]);
+    await flushDoc(id);
+    await releaseDoc(id);
+    await applyBatch(purgeOf(id, "merge") as never);
+    const stash = (await getMeta<RescueStash | null>(rescueKey(id), null))!;
+    // Stopped once its new tab's id was chosen.
+    await setMeta(rescueKey(id), { ...stash, tabId: "quick-tab-made" });
+    await db().notes.update(noteId, { locked: true });
+    expect(await settleRescues()).toEqual(["quick-tab-made"]);
+    expect(await withDetachedDoc("quick-tab-made", readSaved)).toMatchObject({ noteId });
+  });
 });
 
 describe("the sync engine", () => {

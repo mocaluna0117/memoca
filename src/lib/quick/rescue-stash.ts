@@ -30,6 +30,8 @@ export type RescueStash = {
   tabId?: string;
   /** Its files not sent, staged again as that tab's: by the reference each had, the one it has there. */
   files?: Record<string, string>;
+  /** Its body written into that tab. */
+  written?: boolean;
 };
 
 /**
