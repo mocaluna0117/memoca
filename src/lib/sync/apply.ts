@@ -11,6 +11,7 @@ import type { Folder, Note } from "@/lib/types";
 import { dropIntents } from "@/lib/vault/lock-intents";
 import { openUnsentSealed } from "@/lib/vault/unsent-sealed";
 import {
+  heldInBatch,
   heldUnlocks,
   holdUnlock,
   letGoHeld,
@@ -178,7 +179,8 @@ export async function applyBatch(
   // Unlocks of notes held locked here with no proof this vault opens: held,
   // and the note left as it is. Checked before the transaction, which
   // opening a proof with the vault would end.
-  const hold = await unlocksToHold(batch.notes, taken);
+  const proven = new Set<string>();
+  const hold = await unlocksToHold(batch.notes, taken, proven);
   // What this device typed into a note unlocked elsewhere and has not sent,
   // sealed under the key the unlock leaves: opened while it is in hand.
   const unsealed = await openUnsentSealed(batch.notes, hold);
@@ -246,6 +248,11 @@ export async function applyBatch(
           continue;
         }
         const local = await database.notes.get(remote.noteId);
+        // Locked here since the unlocks were looked at: held, as one unproven.
+        if (heldInBatch(remote, local, taken, proven)) {
+          await holdUnlock(remote);
+          continue;
+        }
         if (!local && !remote.locked && !taken.has(remote.noteId)) {
           // Under the id of a locked note deleted here, a purge of it in
           // this very batch included: not the note, and not made one.

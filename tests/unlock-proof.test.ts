@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { importAesKey } from "@/lib/crypto/primitives";
 import { prepareVault, vault } from "@/lib/crypto/vault";
 import { db, resetLocalData } from "@/lib/db";
@@ -119,6 +119,34 @@ describe("an unlock from another device", () => {
       // Checked as it came, the vault open: the note asks at once.
       expect((await heldUnlocks())[note.noteId]?.checked).toBe(true);
     }
+  });
+
+  test("of a note locked here just as it came (after its unlocks were looked at): held all the same", async () => {
+    const note = await lockedHere();
+    // As the unlocks are looked at, the note is not locked here yet...
+    await db().notes.put({ ...note, locked: false });
+    const database = db();
+    const original = database.transaction.bind(database);
+    let flipped = false;
+    const spy = vi.spyOn(database, "transaction").mockImplementation((async (
+      ...args: unknown[]
+    ) => {
+      // ...and it is by the time the batch is taken in.
+      if (!flipped) {
+        flipped = true;
+        await database.notes.put(note);
+      }
+      return (original as (...a: unknown[]) => unknown)(...args);
+    }) as never);
+    try {
+      const result = await applyBatch(batchOf([unlocked(note)]));
+      expect(result.needBodies).not.toContain(note.noteId);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await db().notes.get(note.noteId)).toMatchObject({ locked: true, keyEpoch: 1 });
+    // Not looked at with the vault: the proof is looked at later.
+    expect((await heldUnlocks())[note.noteId]?.checked).toBe(false);
   });
 
   test("that came with the vault closed is held, and taken once the vault is open and it is proven", async () => {

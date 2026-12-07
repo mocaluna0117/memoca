@@ -103,11 +103,15 @@ export async function provenUnlock(row: RemoteNote): Promise<boolean> {
  * Each with whether it was checked, the vault open: if so, the note asks at
  * once. Read before the batch's transaction: a proof is opened with the
  * vault, which is not done inside one. (A row under the id of a locked note
- * deleted here is held inside it: see lockMarks.)
+ * deleted here is held inside it: see lockMarks.) Those found proven are
+ * added to `proven`: one not among them that would take the lock off a
+ * note locked here by the time the transaction reads it (locked here in
+ * between) is held there (see {@link heldInBatch}).
  */
 export async function unlocksToHold(
   rows: readonly RemoteNote[],
   taken: ReadonlySet<string>,
+  proven: Set<string> = new Set(),
 ): Promise<Map<string, boolean>> {
   const hold = new Map<string, boolean>();
   if (TAKE_UNPROVEN_UNLOCKS) return hold;
@@ -116,10 +120,30 @@ export async function unlocksToHold(
     const local = await db().notes.get(row.noteId);
     if (!local?.locked || row.keyEpoch <= local.keyEpoch) continue;
     const checked = vault.isUnlocked;
-    if (await provenUnlock(row)) continue;
+    if (await provenUnlock(row)) {
+      proven.add(row.noteId);
+      continue;
+    }
     hold.set(row.noteId, checked);
   }
   return hold;
+}
+
+/**
+ * Whether a note row, read inside the batch's transaction, would take the
+ * lock off a note this device holds locked (`local`, as read there) with no
+ * proof looked at: the note was locked here after {@link unlocksToHold}
+ * read it. Held then, unchecked, for the proof to be looked at later.
+ */
+export function heldInBatch(
+  row: RemoteNote,
+  local: { locked: boolean; keyEpoch: number } | undefined,
+  taken: ReadonlySet<string>,
+  proven: ReadonlySet<string>,
+): boolean {
+  if (TAKE_UNPROVEN_UNLOCKS || row.purged || row.locked) return false;
+  if (taken.has(row.noteId) || proven.has(row.noteId)) return false;
+  return local?.locked === true && row.keyEpoch > local.keyEpoch;
 }
 
 /** What {@link settleHeldUnlocks} did. */
