@@ -238,7 +238,7 @@ const quietServer = (onLock: (args: Record<string, unknown>) => Promise<void> | 
 test("a rename made as the lock gets ready (before it holds the note) is the title it seals", async () => {
   const noteId = await noteWith("メモ");
   const kept = keepLockKey();
-  const real = vault.createNoteKey.getMockImplementation()!;
+  const real = vi.mocked(vault.createNoteKey).getMockImplementation()!;
   vi.mocked(vault.createNoteKey).mockImplementation(async (id, epoch) => {
     await renameNote(noteId, "新しい名前");
     return real(id, epoch);

@@ -401,15 +401,22 @@ export const sweepUnreferenced = internalMutation({
   handler: async (ctx, args) => {
     const now = args.now ?? Date.now();
     const orphans = await deleteOrphans(ctx);
-    const { deleted, waiting } = await sweepUnreferencedFrom(ctx, now, null, 0);
+    const { deleted, waiting } = await sweepUnreferencedFrom(ctx, now, null, 0, []);
     return { orphans, deleted, waiting };
   },
 });
 
 /** The daily sweep's next page of files unused past the grace (see {@link sweepUnreferencedFrom}). */
 export const sweepUnreferencedPage = internalMutation({
-  args: { now: v.number(), cursor: v.union(v.string(), v.null()), round: v.number() },
-  handler: async (ctx, { now, cursor, round }) => await sweepUnreferencedFrom(ctx, now, cursor, round),
+  args: {
+    now: v.number(),
+    cursor: v.union(v.string(), v.null()),
+    round: v.number(),
+    /** Owners found not ready this day: not asked again. */
+    notReady: v.optional(v.array(v.id("users"))),
+  },
+  handler: async (ctx, { now, cursor, round, notReady }) =>
+    await sweepUnreferencedFrom(ctx, now, cursor, round, notReady ?? []),
 });
 
 /** Files unused past the grace read per page, and how many bytes at most. */
@@ -417,6 +424,8 @@ const UNREFERENCED_PAGE = 200;
 const UNREFERENCED_PAGE_BYTES = 4 * 1024 * 1024;
 /** How many runs one day's sweep may take, at most: some 10k files, a bound on what one account can make it read. */
 const MAX_SWEEP_ROUNDS = 50;
+/** Owners not ready carried from run to run, at most. */
+const MAX_NOT_READY = 200;
 
 /**
  * Deletes a page of files unused past the grace, from `cursor`, then goes on
@@ -431,13 +440,15 @@ async function sweepUnreferencedFrom(
   now: number,
   cursor: string | null,
   round: number,
+  notReady: Id<"users">[],
 ): Promise<{ deleted: number; waiting: number }> {
   const cutoff = now - UNREFERENCED_GRACE_MS;
   const page = await ctx.db
     .query("attachments")
     .withIndex("by_unreferenced", (q) => q.gt("unreferencedAt", 0).lt("unreferencedAt", cutoff))
     .paginate({ numItems: UNREFERENCED_PAGE, cursor, maximumBytesRead: UNREFERENCED_PAGE_BYTES });
-  const ready = new Map<Id<"users">, boolean>();
+  // Each owner's notes are read once a day, not once a run.
+  const ready = new Map<Id<"users">, boolean>(notReady.map((id) => [id, false]));
   const freed = new Map<Id<"users">, number>();
   const writers = new Map<Id<"users">, Awaited<ReturnType<typeof openSeq>>>();
   let deleted = 0;
@@ -490,6 +501,7 @@ async function sweepUnreferencedFrom(
       now,
       cursor: next,
       round: round + 1,
+      notReady: [...ready].flatMap(([id, ok]) => (ok ? [] : [id])).slice(0, MAX_NOT_READY),
     });
   }
   return { deleted, waiting };

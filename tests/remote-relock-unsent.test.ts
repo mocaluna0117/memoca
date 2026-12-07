@@ -284,3 +284,22 @@ async function serverText(accepted: UpdateOp[], key: CryptoKey): Promise<string>
   }
   return textOf(onServer);
 }
+
+test("a note deleted for good lets go of the keys kept of epochs it left", async () => {
+  await setMeta(META.leftKeys, {
+    [NOTE]: { 1: locked.wrappedKey! },
+    other: { 2: locked.wrappedKey! },
+  });
+  await applyBatch({
+    headSeq: 9,
+    cursor: 9,
+    complete: true,
+    serverTime: Date.now(),
+    folders: [],
+    notes: [{ ...locked, purged: true, seq: 9 }],
+    updates: [],
+    snapshots: [],
+    attachments: [],
+  } as never);
+  expect(Object.keys(await getMeta<Record<string, unknown>>(META.leftKeys, {}))).toEqual(["other"]);
+});

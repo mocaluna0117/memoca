@@ -303,6 +303,14 @@ export async function applyBatch(
       // with the note. Looked through once for the batch.
       if (purgedNotes.size > 0) {
         await database.outbox.filter((entry) => purgedNotes.has(entry.entityId)).delete();
+        // Nor any key kept of epochs they left (see keepLeftKey).
+        const left = await getMeta<LeftKeys>(META.leftKeys, {});
+        if (Object.keys(left).some((id) => purgedNotes.has(id))) {
+          await setMeta(
+            META.leftKeys,
+            Object.fromEntries(Object.entries(left).filter(([id]) => !purgedNotes.has(id))),
+          );
+        }
       }
 
       for (const remote of batch.updates) {
