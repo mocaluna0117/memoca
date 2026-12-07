@@ -65,8 +65,8 @@
   "devDependencies": {
     "@edge-runtime/vm": "^5.0.0",
     "@playwright/test": "^1.63.0",
-    "@serwist/next": "^9.5.12",
-    "@serwist/turbopack": "^9.5.12",
+    "@serwist/next": "^9.6.0",
+    "@serwist/turbopack": "^9.6.0",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^22.20.3",
     "@types/react": "^19",
@@ -82,7 +82,7 @@
     "jsdom": "^30.1.0",
     "prettier": "^3.9.7",
     "prettier-plugin-tailwindcss": "^0.8.1",
-    "serwist": "^9.5.12",
+    "serwist": "^9.6.0",
     "shadcn": "^4.24.1",
     "tailwindcss": "^4",
     "typescript": "^5",
@@ -116,7 +116,8 @@
       "hono@<4.13.16": "^4.13.16",
       "undici@>=8.0.0 <8.12.2": "^8.12.2",
       "source-map-js@>=1.0.0 <1.2.2": "^1.2.2",
-      "cross-spawn@>=7.0.0 <7.1.1": "^7.1.2"
+      "cross-spawn@>=7.0.0 <7.1.1": "^7.1.2",
+      "@typescript-eslint/typescript-estree>minimatch": "^11.0.10"
     }
   }
 }
