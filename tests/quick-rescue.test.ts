@@ -15,7 +15,7 @@ import "@/lib/quick/rescue";
 import { appendBlocks, appendParagraphs, imageUrls } from "@/lib/quick/body";
 import { closeTab, openTab } from "@/lib/quick/draft";
 import { settleRescues } from "@/lib/quick/rescue";
-import { rescueKey } from "@/lib/quick/rescue-stash";
+import { type RescueStash, rescueKey } from "@/lib/quick/rescue-stash";
 import { makeTabNote, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { QUICK_TAB_PREFIX } from "@/lib/quick/todo-id";
 import { applyBatch } from "@/lib/sync/apply";
@@ -248,6 +248,68 @@ describe("what else a tab deleted so held here", () => {
     const [first, second] = await Promise.all([settleRescues(), settleRescues()]);
     expect([...first, ...second]).toHaveLength(1);
     expect(await settleRescues()).toEqual([]);
+  });
+
+  test("held by another window a moment ago: left to it; held long ago: taken up", async () => {
+    const id = await tab(["牛乳"]);
+    await write(id, ["オフラインで書いた"], false);
+    await applyBatch(purgeOf(id, "merge") as never);
+    const key = rescueKey(id);
+    const kept = (await getMeta<RescueStash | null>(key, null))!;
+    await setMeta(key, { ...kept, claim: { token: "other", at: Date.now() } });
+    expect(await settleRescues()).toEqual([]);
+    expect(await getMeta(key, null)).not.toBeNull();
+    await setMeta(key, { ...kept, claim: { token: "other", at: Date.now() - 6 * 60_000 } });
+    expect(await settleRescues()).toHaveLength(1);
+    expect(await getMeta(key, null)).toBeNull();
+  });
+
+  test("stopped part way (a file could not be staged again): taken up again where it stopped, one tab, each file once", async () => {
+    const id = await tab(["牛乳"]);
+    const refs: string[] = [];
+    for (const name of ["一.webp", "二.webp"]) {
+      refs.push(
+        await stageUpload({
+          noteId: id,
+          file: new File([], name, { type: "image/webp" }),
+          prepared: {
+            blob: new Blob([new Uint8Array(10)]),
+            mime: "image/webp",
+            width: 1,
+            height: 1,
+          },
+        }),
+      );
+    }
+    const doc = await acquireDoc(id);
+    appendBlocks(
+      doc,
+      refs.map((url, at) => ({ kind: "image" as const, url, name: `${at}.webp` })),
+    );
+    await flushDoc(id);
+    await releaseDoc(id);
+    await applyBatch(purgeOf(id, "merge") as never);
+
+    const table = db().pendingUploads;
+    const put = table.put.bind(table);
+    let calls = 0;
+    const failing = vi.spyOn(table, "put").mockImplementation((...args) => {
+      calls += 1;
+      return calls === 2 ? (Promise.reject(new Error("disk full")) as never) : put(...args);
+    });
+    expect(await settleRescues()).toEqual([]);
+    failing.mockRestore();
+
+    const made = await settleRescues();
+    expect(made).toHaveLength(1);
+    expect(await otherTabs(id)).toHaveLength(1);
+    const waiting = await db().pendingUploads.toArray();
+    expect(waiting).toHaveLength(2);
+    expect(waiting.every((item) => item.noteId === made[0])).toBe(true);
+    expect([...(await withDetachedDoc(made[0]!, imageUrls))].sort()).toEqual(
+      waiting.map((item) => refFor(item.attachmentId)).sort(),
+    );
+    expect(await getMeta(rescueKey(id), null)).toBeNull();
   });
 });
 

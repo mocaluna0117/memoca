@@ -165,6 +165,8 @@ export const ja = {
       incomplete: "まだ全部を読み込めていません",
       writing: "書いたばかりです（少し待つと選べます）",
       uploading: "画像を送っている途中です",
+      imageMissing:
+        "まだ届いていない画像か、表示できない画像があります（届くのを待つか、その画像を消してください）",
       unreadable: "中身をそのまま写せない形です",
     },
     mergeOverImages: (count: number, most: number) =>

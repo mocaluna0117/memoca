@@ -665,7 +665,7 @@ describe("a tab not ready stops it all: nothing written, nothing closed", () => 
     later();
     const before = await keyOf(into);
     await db().attachments.delete(attachmentId);
-    expect(await cannotMerge(notReady)).toBe("uploading");
+    expect(await cannotMerge(notReady)).toBe("imageMissing");
     await db().attachments.put({
       attachmentId,
       noteId: "another-device-note",

@@ -24,8 +24,12 @@ export type RescueStash = {
   snapshot: Uint8Array | null;
   updates: { data: Uint8Array; pushed: 0 | 1 }[];
   at: number;
-  /** When a window took it up to make it a tab (lib/quick/rescue): left alone by the others meanwhile. */
-  claimedAt?: number;
+  /** The window that took it up to make it a tab (lib/quick/rescue), and when: left alone by the others meanwhile. */
+  claim?: { token: string; at: number };
+  /** The tab made of it, once its id is chosen: the same one, taken up again. */
+  tabId?: string;
+  /** Its files not sent, staged again as that tab's: by the reference each had, the one it has there. */
+  files?: Record<string, string>;
 };
 
 /**

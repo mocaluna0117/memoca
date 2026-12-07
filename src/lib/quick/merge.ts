@@ -78,12 +78,13 @@ export const WRITING_MS = 10_000;
  * Why a tab cannot be put into another now: the note it was saved to is
  * locked (the quick note asks about it, or the repair pass sees to it), or
  * it was saved to a note at all; not all of it is here yet; it was written
- * in a moment ago; an image of it is still going up, or not in place; or
- * what it holds would not come across whole (a body of a shape this cannot
- * copy).
+ * in a moment ago; an image of it is still going up, or not in place; one
+ * is not here at all (another device's, not sent up yet, or one that never
+ * went up); or what it holds would not come across whole (a body of a
+ * shape this cannot copy).
  */
 export type MergeRefusal =
-  "locked" | "saved" | "incomplete" | "writing" | "uploading" | "unreadable";
+  "locked" | "saved" | "incomplete" | "writing" | "uploading" | "imageMissing" | "unreadable";
 
 /**
  * Why the tab shown cannot have others put into it: the Todo's; one whose
@@ -165,11 +166,21 @@ export async function cannotMerge(tabId: string, now = Date.now()): Promise<Merg
     return saved?.locked && !saved.purged ? "locked" : "saved";
   }
   if (!read.inPlace) return "uploading";
-  // Each file it shows up on the server: one another device added and has
-  // not sent yet would go, its tab deleted for good, before it could.
-  const rows = await database.attachments.bulkGet(read.files);
-  if (rows.some((row) => !row || row.status !== "committed")) return "uploading";
+  const files = await filesUp(read.files);
+  if (files) return files;
   return read.whole ? null : "unreadable";
+}
+
+/**
+ * Whether each file a tab shows is up on the server, or why not: one
+ * another device added and has not sent up yet would go, its tab deleted
+ * for good, before it could, and the tab it went into would show nothing.
+ */
+async function filesUp(ids: readonly string[]): Promise<"uploading" | "imageMissing" | null> {
+  if (ids.length === 0) return null;
+  const rows = await db().attachments.bulkGet([...ids]);
+  if (rows.some((row) => row && row.status !== "committed")) return "uploading";
+  return rows.some((row) => !row) ? "imageMissing" : null;
 }
 
 /** How long, at most, what is added is waited on to be stored on the server. */
@@ -331,6 +342,13 @@ export async function mergeTabs(
   if (!online(engine())) return { kind: "failed", why: "offline" };
   await Promise.all([into, ...chosen].map((id) => wholeBody(id, engine)));
 
+  // How far this device has each from the server, read before anything of
+  // it is: what is looked at and copied below is never less than that, and
+  // what comes in meanwhile is past it, which the server then does not
+  // delete (convex/trash.ts purge).
+  const throughs = new Map<string, number>();
+  for (const id of chosen) throughs.set(id, (await db().bodies.get(id))?.throughSeq ?? 0);
+
   const intoRefusal = await cannotMergeInto(into);
   if (intoRefusal) return { kind: "intoRefused", why: intoRefusal };
   const now = Date.now();
@@ -339,19 +357,25 @@ export async function mergeTabs(
     if (why) return { kind: "refused", tabId: id, why };
   }
 
-  // Each copied apart, and checked, before anything is written; with where
-  // it had got to, to see whether it changes before it is closed, and how
-  // far this device had it from the server, read first: what the copy holds
-  // is never less than that.
+  // Each copied apart, and checked, before anything is written (its images
+  // again, as the copy has them); with where it had got to, to see whether
+  // it changes before it is closed.
   const copies: { id: string; copy: Y.Doc; state: Y.Snapshot; through: number }[] = [];
   for (const id of chosen) {
-    const through = (await db().bodies.get(id))?.throughSeq ?? 0;
     const read = await withStoredDoc(id, (doc) => {
       const copy = copyOf(doc);
-      return copiedWhole(doc, copy) ? { copy, state: Y.snapshot(doc) } : null;
+      if (!copiedWhole(doc, copy)) return null;
+      return {
+        copy,
+        state: Y.snapshot(doc),
+        inPlace: imagesInPlace(doc),
+        files: attachmentRefs(doc),
+      };
     }).catch(() => null);
     if (!read) return { kind: "refused", tabId: id, why: "unreadable" };
-    copies.push({ id, through, ...read });
+    const files = read.inPlace ? await filesUp(read.files) : "uploading";
+    if (files) return { kind: "refused", tabId: id, why: files };
+    copies.push({ id, through: throughs.get(id)!, copy: read.copy, state: read.state });
   }
   if (!(await holdsOwn(into)) && copies.every(({ copy }) => wordsOf(copy) === "")) {
     return { kind: "intoRefused", why: "empty" };

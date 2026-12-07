@@ -15,10 +15,10 @@ import "@/lib/sync/versions";
 import "@/lib/quick/closed";
 import "@/lib/quick/rescue";
 import { appendParagraphs, quickKey } from "@/lib/quick/body";
-import { keepMarkWith, readClosed, reopenChanged } from "@/lib/quick/closed";
+import { digest, keepMarkWith, readClosed, reopenChanged } from "@/lib/quick/closed";
 import { closeTab, openTab } from "@/lib/quick/draft";
 import { makeTabNote, writeSaved } from "@/lib/quick/tabs";
-import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
+import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc, withSentDoc } from "@/lib/sync/docs";
 import { SyncEngine } from "@/lib/sync/engine";
 import { createNote, setNoteTrashed } from "@/lib/sync/mutations";
 import { extractText } from "@/lib/sync/ydoc";
@@ -283,6 +283,86 @@ describe("as another device's writing in a closed tab comes in", () => {
       attachments: [],
     };
   }
+
+  test("written here offline, closed elsewhere: opened again here once what was written is back from the server", async () => {
+    const id = await tab(["牛乳"]);
+    // Typed here, offline: not sent yet (the server takes it, but it has not come back).
+    await write(id, ["オフラインで書いた"], true);
+    const own = await db()
+      .updates.where("noteId")
+      .equals(id)
+      .filter((row) => row.pushed === 0)
+      .toArray();
+    const engine = await startEngine();
+    const receive = (batch: unknown) =>
+      (engine as unknown as { receive: (batch: unknown) => Promise<void> }).receive(batch);
+
+    // Closed on another device, as it had the tab: its trashing and its mark.
+    const stamp = { t: Date.now() + 1_000, d: "device-elsewhere" };
+    const theirs = new Y.Doc();
+    await withSentDoc(id, (doc) => Y.applyUpdate(theirs, Y.encodeStateAsUpdate(doc)));
+    const before = Y.encodeStateVector(theirs);
+    theirs.getMap("quickClosed").set("closed", {
+      by: "device-elsewhere",
+      trash: stamp,
+      key: digest(quickKey(theirs)),
+      refs: digest(""),
+    });
+    const mark = Y.encodeStateAsUpdate(theirs, before);
+    theirs.destroy();
+    const row = (await db().notes.get(id))!;
+    await receive({
+      headSeq: 50,
+      cursor: 50,
+      complete: true,
+      serverTime: Date.now(),
+      folders: [],
+      notes: [{ ...row, deletedAt: Date.now(), ts: { ...row.ts, trash: stamp }, seq: 50 }],
+      updates: [
+        {
+          noteId: id,
+          seq: 50,
+          opId: "mark-elsewhere",
+          keyEpoch: 0,
+          payload: toArrayBuffer(mark),
+          deviceId: "device-elsewhere",
+        },
+      ],
+      snapshots: [],
+      attachments: [],
+    });
+    // As the server has it, nothing was written past the mark: closed.
+    expect(await trashed(id)).toBe(true);
+
+    // What was typed here comes back from the server. (Each row put again
+    // whole: Dexie's update, in fake-indexeddb, writes its bytes back as a
+    // plain object.)
+    const table = db().updates;
+    vi.spyOn(table, "update").mockImplementation((async (key: number, changes: object) => {
+      const kept = await table.get(key);
+      if (!kept) return 0;
+      await table.put({ ...kept, data: new Uint8Array(kept.data), ...changes });
+      return 1;
+    }) as never);
+    await receive({
+      headSeq: 51,
+      cursor: 51,
+      complete: true,
+      serverTime: Date.now(),
+      folders: [],
+      notes: [],
+      updates: own.map((update, at) => ({
+        noteId: id,
+        seq: 51 + at,
+        opId: update.opId,
+        keyEpoch: 0,
+        deviceId: "this-device",
+      })),
+      snapshots: [],
+      attachments: [],
+    });
+    await vi.waitFor(async () => expect(await trashed(id)).toBe(false), WAIT);
+  });
 
   test("taken in: the tab is opened again", async () => {
     const id = await tab(["牛乳"]);

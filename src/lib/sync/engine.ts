@@ -622,7 +622,10 @@ export class SyncEngine {
     syncClock(batch.serverTime);
     this.set({ state: "syncing", catchingUp: !batch.complete });
 
-    const { needBodies, reload, incoming, renamed, rescued } = await applyBatch(batch, taken);
+    const { needBodies, reload, incoming, renamed, rescued, echoed } = await applyBatch(
+      batch,
+      taken,
+    );
     // Quick note tabs put into another elsewhere and deleted for good, with
     // what was written in them here and not sent: made tabs of their own.
     if (rescued.length > 0) {
@@ -683,11 +686,14 @@ export class SyncEngine {
       // next batch asks for them again.
       await this.fetchBodies(needBodies).catch(() => {});
     }
-    // Quick note tabs closed and written in since on another device: opened
-    // again. Those with a body fetched above were looked at as it came.
+    // Quick note tabs closed and written in since, here or on another
+    // device: opened again, as the server has it (this device's own edits
+    // count once they are back from it). Those with a body fetched above
+    // were looked at as it came.
     const touched = [
       ...batch.notes.map((note) => note.noteId),
       ...incoming.map((update) => update.noteId),
+      ...echoed,
     ];
     await this.reopenClosed(touched.filter((noteId) => !fetching.has(noteId)));
 

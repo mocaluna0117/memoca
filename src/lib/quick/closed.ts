@@ -122,19 +122,30 @@ export async function markClosed(tabId: string): Promise<void> {
 
 /**
  * Writes in a tab, with `write`, and, if this device closed it and it is
- * still closed so, its mark as the tab is then, in the same change: what
- * the device that closed it writes after that opens it nowhere.
+ * still closed so, and still holds what it was closed with, its mark as the
+ * tab is then, in the same change: what the device that closed it writes
+ * after that opens it nowhere. Written in since by another device, the
+ * mark is left: that write is to open it.
  */
 export async function keepMarkWith(doc: Y.Doc, tabId: string, write: () => void): Promise<void> {
   const [note, by] = await Promise.all([db().notes.get(tabId), deviceId()]);
   doc.transact(() => {
-    write();
     const mark = readClosed(doc);
-    if (!mark || !note || note.purged || note.deletedAt === null) return;
-    if (mark.by !== by || !sameStamp(mark.trash, note.ts.trash)) return;
-    doc.getMap(CLOSED).set("closed", { ...mark, ...contentOf(doc) });
+    const keep =
+      mark !== null &&
+      note !== undefined &&
+      !note.purged &&
+      note.deletedAt !== null &&
+      mark.by === by &&
+      sameStamp(mark.trash, note.ts.trash) &&
+      sameContent(mark, contentOf(doc));
+    write();
+    if (keep) doc.getMap(CLOSED).set("closed", { ...mark, ...contentOf(doc) });
   });
 }
+
+const sameContent = (mark: ClosedMark, now: { key: string; refs: string }) =>
+  mark.key === now.key && mark.refs === now.refs;
 
 /** Whether a tab in the trash is to be opened again (see above), as this device has it now. */
 async function toReopen(tabId: string): Promise<Stamp | null> {

@@ -47,6 +47,8 @@ export type ApplyResult = {
   renamed: string[];
   /** Quick note tabs deleted for good, put into another elsewhere, with what this device wrote in them kept (lib/quick/rescue-stash). */
   rescued: string[];
+  /** Notes some of this device's own edits of came back from the server in this batch: the server has them now. */
+  echoed: string[];
 };
 
 /**
@@ -185,6 +187,7 @@ export async function applyBatch(
   const needBodies = new Set<string>();
   const renamed: string[] = [];
   const rescued: string[] = [];
+  const echoed = new Set<string>();
   const reload = new Set<string>();
   const incoming: IncomingUpdate[] = [];
   // A file locked elsewhere may have been fetched here while it was plain,
@@ -291,6 +294,7 @@ export async function applyBatch(
           // Our own write coming back; record that the server has it.
           if (own.seq !== remote.seq || own.pushed !== 1) {
             await database.updates.update(own.localId!, { seq: remote.seq, pushed: 1 });
+            echoed.add(remote.noteId);
           }
         } else if (remote.payload === undefined) {
           // This device's own, by the server's record, yet not here (the
@@ -418,5 +422,12 @@ export async function applyBatch(
   // Not inside the transaction: it would end it.
   if (filesLocked) await purgeMediaCache();
 
-  return { needBodies: [...needBodies], reload: [...reload], incoming, renamed, rescued };
+  return {
+    needBodies: [...needBodies],
+    reload: [...reload],
+    incoming,
+    renamed,
+    rescued,
+    echoed: [...echoed],
+  };
 }
