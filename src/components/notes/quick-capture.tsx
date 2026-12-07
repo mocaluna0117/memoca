@@ -81,6 +81,7 @@ import {
 } from "@/lib/quick/draft";
 import { quickLimit } from "@/lib/quick/limits";
 import { mergeTabs } from "@/lib/quick/merge";
+import { keepMarkWith } from "@/lib/quick/closed";
 import { makeTabNote, onSavedChange, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { LockedTabQuestion, useTabQuestion } from "@/components/notes/locked-tab-question";
 import { rememberWrittenHere } from "@/lib/quick/written-here";
@@ -1003,8 +1004,12 @@ function Capture({
         return stageUpload({ noteId, file, prepared });
       })
       .then(
-        (ref) => {
-          if (blockId) setImageUrl(body, blockId, ref, name);
+        async (ref) => {
+          // Its tab closed meanwhile: what this device writes in it then
+          // opens it again nowhere (lib/quick/closed).
+          if (blockId) {
+            await keepMarkWith(body, noteId, () => setImageUrl(body, blockId, ref, name));
+          }
           return ref;
         },
         (error: unknown) => {

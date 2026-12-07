@@ -5,18 +5,18 @@ import { db, getMeta, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 // Loaded by the sync engine only when it gets round to them, which can be
 // after a test is over: loaded here, before any test, instead.
-import "@/lib/media/attachments";
+import { flushUploads, refFor, stageUpload } from "@/lib/media/attachments";
 import "@/lib/media/report-refs";
 import "@/lib/search/yomi";
 import "@/lib/sync/mutations";
 import "@/lib/sync/versions";
 import "@/lib/quick/closed";
 import "@/lib/quick/rescue";
-import { appendParagraphs } from "@/lib/quick/body";
+import { appendBlocks, appendParagraphs, imageUrls } from "@/lib/quick/body";
 import { closeTab, openTab } from "@/lib/quick/draft";
 import { settleRescues } from "@/lib/quick/rescue";
 import { rescueKey } from "@/lib/quick/rescue-stash";
-import { makeTabNote, writeSaved } from "@/lib/quick/tabs";
+import { makeTabNote, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { QUICK_TAB_PREFIX } from "@/lib/quick/todo-id";
 import { applyBatch } from "@/lib/sync/apply";
 import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
@@ -183,6 +183,71 @@ describe("a tab put into another elsewhere and deleted for good, as that is take
     await applyBatch(purgeOf(id, "merge") as never);
     expect(await settleRescues()).toEqual([]);
     expect(await otherTabs(noteId)).toHaveLength(0);
+  });
+});
+
+describe("what else a tab deleted so held here", () => {
+  test("an image pasted here and not sent up: goes up as the new tab's, its body pointing at it", async () => {
+    const id = await tab(["牛乳"]);
+    // Pasted offline: staged, its block written, neither sent.
+    const ref = await stageUpload({
+      noteId: id,
+      file: new File([], "写真.webp", { type: "image/webp" }),
+      prepared: { blob: new Blob([new Uint8Array(10)]), mime: "image/webp", width: 1, height: 1 },
+    });
+    const doc = await acquireDoc(id);
+    appendBlocks(doc, [{ kind: "image", url: ref, name: "写真.webp" }]);
+    await flushDoc(id);
+    await releaseDoc(id);
+
+    await applyBatch(purgeOf(id, "merge") as never);
+    // Meanwhile, the upload pass: the file waits (its note is gone), asking nothing.
+    const server = fakeConvex({});
+    await flushUploads(server.client);
+    expect(server.calls).toHaveLength(0);
+    expect(await db().pendingUploads.where("noteId").equals(id).count()).toBe(1);
+
+    const [made] = await settleRescues();
+    const waiting = await db().pendingUploads.toArray();
+    expect(waiting.map((item) => item.noteId)).toEqual([made]);
+    expect(await withDetachedDoc(made!, imageUrls)).toEqual([refFor(waiting[0]!.attachmentId)]);
+    expect((await db().attachments.get(waiting[0]!.attachmentId))?.noteId).toBe(made);
+  });
+
+  test("the note it was saved to (not locked): the new tab follows it too", async () => {
+    const id = await tab(["メモ"]);
+    const noteId = await createNote({ folderId: null, title: "", kind: "quick" });
+    const doc = await acquireDoc(id);
+    writeSaved(doc, { noteId, text: "メモ", folderId: null, images: [] });
+    appendParagraphs(doc, ["保存したあとに書いた"]);
+    await flushDoc(id);
+    await releaseDoc(id);
+    await applyBatch(purgeOf(id, "merge") as never);
+    const [made] = await settleRescues();
+    expect(await withDetachedDoc(made!, readSaved)).toMatchObject({ noteId });
+  });
+
+  test("what an editor open here had not stored yet: kept with it", async () => {
+    const id = await tab(["牛乳"]);
+    const open = await acquireDoc(id);
+    try {
+      appendParagraphs(open, ["まだ保存していない"]);
+      const { rescued } = await applyBatch(purgeOf(id, "merge") as never);
+      expect(rescued).toEqual([id]);
+    } finally {
+      await releaseDoc(id);
+    }
+    const [made] = await settleRescues();
+    expect(await withDetachedDoc(made!, extractText)).toContain("まだ保存していない");
+  });
+
+  test("taken up by one window: not made again by another meanwhile", async () => {
+    const id = await tab(["牛乳"]);
+    await write(id, ["オフラインで書いた"], false);
+    await applyBatch(purgeOf(id, "merge") as never);
+    const [first, second] = await Promise.all([settleRescues(), settleRescues()]);
+    expect([...first, ...second]).toHaveLength(1);
+    expect(await settleRescues()).toEqual([]);
   });
 });
 

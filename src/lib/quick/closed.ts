@@ -7,7 +7,7 @@ import type { Stamp } from "@/lib/types";
 import { quickKey } from "@/lib/quick/body";
 import { readSaved } from "@/lib/quick/tabs";
 import { isQuickTab } from "@/lib/quick/todo-id";
-import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
+import { acquireDoc, flushDoc, releaseDoc, withSentDoc } from "@/lib/sync/docs";
 import { setNoteTrashed } from "@/lib/sync/mutations";
 import { attachmentRefs } from "@/lib/sync/ydoc";
 
@@ -23,12 +23,17 @@ import { attachmentRefs } from "@/lib/sync/ydoc";
  * beside its body (never in it): which device closed it, the stamp its
  * trashing was given (closed again, or opened again, the stamp is another
  * and the mark says nothing), and what its body said then (lib/quick/body
- * quickKey) with the files it showed. A tab is opened again where all of
- * these hold, on whichever device sees it first:
+ * quickKey) with the files it showed, each as a short digest of it. What
+ * the closing device writes in it later (an image it was sending going in
+ * place, {@link keepMarkWith}) is marked with it, in the same change. A tab
+ * is opened again where all of these hold, on whichever device sees it
+ * first:
  *
  * - it is in the trash, by that same stamp;
  * - all of its body is here (a part still to come is no change);
- * - what its body says, or the files it shows, are not what was marked;
+ * - as the server has it (what a device has not sent counts once it has:
+ *   one that never goes, refused, opens nothing), what its body says, or
+ *   the files it shows, are not what was marked;
  * - it was not saved to a note that is locked now (such a tab is deleted
  *   by the repair pass, lib/quick/locked-tabs: its words are that note's).
  *
@@ -45,15 +50,34 @@ export type ClosedMark = {
   by: string;
   /** The stamp its trashing was given. */
   trash: Stamp;
-  /** What its body said (quickKey). */
+  /** What its body said (quickKey), as a digest. */
   key: string;
-  /** The files it showed, by their references, sorted, one string. */
+  /** The files it showed, by their references, sorted, as a digest. */
   refs: string;
 };
 
+/**
+ * A short digest of a text (64 bits, two 32-bit FNV-1a passes): for telling
+ * whether a body is still what it was, not for keeping anything from
+ * anyone. Kept whole, a large tab's mark was as large as the tab, too large
+ * to send in one change.
+ */
+export function digest(text: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ 0x5bd1e995;
+  for (let at = 0; at < text.length; at += 1) {
+    const code = text.charCodeAt(at);
+    a = Math.imul(a ^ code, 0x01000193);
+    b = Math.imul(b ^ code, 0x5bd1e995);
+    b ^= b >>> 15;
+  }
+  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, "0");
+  return `${hex(a)}${hex(b)}:${text.length}`;
+}
+
 /** What a tab's body says, and the files it shows: what the mark keeps. */
 function contentOf(doc: Y.Doc): { key: string; refs: string } {
-  return { key: quickKey(doc), refs: [...attachmentRefs(doc)].sort().join(" ") };
+  return { key: digest(quickKey(doc)), refs: digest([...attachmentRefs(doc)].sort().join(" ")) };
 }
 
 /** The mark a tab was closed with, if it has one. */
@@ -96,13 +120,29 @@ export async function markClosed(tabId: string): Promise<void> {
   }
 }
 
+/**
+ * Writes in a tab, with `write`, and, if this device closed it and it is
+ * still closed so, its mark as the tab is then, in the same change: what
+ * the device that closed it writes after that opens it nowhere.
+ */
+export async function keepMarkWith(doc: Y.Doc, tabId: string, write: () => void): Promise<void> {
+  const [note, by] = await Promise.all([db().notes.get(tabId), deviceId()]);
+  doc.transact(() => {
+    write();
+    const mark = readClosed(doc);
+    if (!mark || !note || note.purged || note.deletedAt === null) return;
+    if (mark.by !== by || !sameStamp(mark.trash, note.ts.trash)) return;
+    doc.getMap(CLOSED).set("closed", { ...mark, ...contentOf(doc) });
+  });
+}
+
 /** Whether a tab in the trash is to be opened again (see above), as this device has it now. */
 async function toReopen(tabId: string): Promise<Stamp | null> {
   const database = db();
   const note = await database.notes.get(tabId);
   if (!note || note.purged || note.deletedAt === null) return null;
   if (!(await bodyHere(tabId))) return null;
-  const read = await withDetachedDoc(tabId, (doc) => ({
+  const read = await withSentDoc(tabId, (doc) => ({
     mark: readClosed(doc),
     saved: readSaved(doc),
     ...contentOf(doc),

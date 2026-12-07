@@ -14,8 +14,8 @@ import "@/lib/sync/mutations";
 import "@/lib/sync/versions";
 import "@/lib/quick/closed";
 import "@/lib/quick/rescue";
-import { appendParagraphs } from "@/lib/quick/body";
-import { readClosed, reopenChanged } from "@/lib/quick/closed";
+import { appendParagraphs, quickKey } from "@/lib/quick/body";
+import { keepMarkWith, readClosed, reopenChanged } from "@/lib/quick/closed";
 import { closeTab, openTab } from "@/lib/quick/draft";
 import { makeTabNote, writeSaved } from "@/lib/quick/tabs";
 import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
@@ -41,7 +41,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** A tab of this device's, with these lines in it, stored. */
+/** A tab of this device's, with these lines in it, on the server. */
 async function tab(lines: string[]): Promise<string> {
   const tabId = (await openTab(ME))!;
   await makeTabNote(tabId);
@@ -49,8 +49,20 @@ async function tab(lines: string[]): Promise<string> {
   return tabId;
 }
 
-/** Lines written in a tab, here (as they would be, taken in from another device), stored. */
-async function write(tabId: string, lines: string[]): Promise<void> {
+/** All that is stored here back from the server, as the pull brings it (sync/apply). */
+async function sent(): Promise<void> {
+  const rows = await db().updates.where("pushed").equals(0).toArray();
+  await db().updates.bulkPut(
+    rows.map((row) => ({ ...row, data: new Uint8Array(row.data), pushed: 1 as const })),
+  );
+  await db().outbox.clear();
+}
+
+/**
+ * Lines written in a tab, stored: as they would be, taken in from another
+ * device (on the server), or written here and not sent (`unsent`).
+ */
+async function write(tabId: string, lines: string[], unsent = false): Promise<void> {
   const doc = await acquireDoc(tabId);
   try {
     appendParagraphs(doc, lines);
@@ -58,6 +70,13 @@ async function write(tabId: string, lines: string[]): Promise<void> {
   } finally {
     await releaseDoc(tabId);
   }
+  if (!unsent) await sent();
+}
+
+/** Closed here, its mark back from the server. */
+async function close(tabId: string): Promise<void> {
+  await closeTab(ME, tabId);
+  await sent();
 }
 
 const trashed = async (noteId: string) => (await db().notes.get(noteId))?.deletedAt !== null;
@@ -85,7 +104,7 @@ describe("a quick note tab closed", () => {
 
   test("written in after that, as it was not when it was closed: opened again", async () => {
     const id = await tab(["牛乳"]);
-    await closeTab(ME, id);
+    await close(id);
     await write(id, ["よそで書き足した"]);
     expect(await reopenChanged([id])).toEqual([id]);
     expect(await trashed(id)).toBe(false);
@@ -94,7 +113,7 @@ describe("a quick note tab closed", () => {
 
   test("its own mark coming back, nothing else written: stays closed", async () => {
     const id = await tab(["牛乳"]);
-    await closeTab(ME, id);
+    await close(id);
     expect(await reopenChanged([id])).toEqual([]);
     expect(await trashed(id)).toBe(true);
   });
@@ -108,6 +127,7 @@ describe("a quick note tab closed", () => {
     } finally {
       await releaseDoc(id);
     }
+    await sent();
     expect(await reopenChanged([id])).toEqual([]);
     expect(await withDetachedDoc(id, extractText)).toContain("書きかけ");
   });
@@ -137,7 +157,7 @@ describe("a quick note tab closed", () => {
     expect(await markOf(id)).toBeNull();
 
     const other = await tab(["卵"]);
-    await closeTab(ME, other);
+    await close(other);
     await write(other, ["よそで"]);
     await db().notes.update(other, { lastUpdateSeq: 99 });
     expect(await reopenChanged([other])).toEqual([]);
@@ -153,10 +173,64 @@ describe("a quick note tab closed", () => {
     writeSaved(doc, { noteId, text: "口座", folderId: null, images: [] });
     await flushDoc(id);
     await releaseDoc(id);
-    await closeTab(ME, id);
+    await close(id);
     await db().notes.update(noteId, { locked: true });
     await write(id, ["よそで"]);
     expect(await reopenChanged([id])).toEqual([]);
+  });
+
+  test("its mark is a digest, small whatever the tab holds", async () => {
+    const id = await tab(Array.from({ length: 2_000 }, (_, at) => `${at} 行目の文`));
+    await closeTab(ME, id);
+    const mark = (await markOf(id))!;
+    expect(mark.key.length).toBeLessThan(40);
+    expect(mark.refs.length).toBeLessThan(40);
+    expect(mark.key).not.toBe(await withDetachedDoc(id, quickKey));
+  });
+
+  test("written in here, not sent: nothing opened, until the server has it", async () => {
+    const id = await tab(["牛乳"]);
+    await close(id);
+    // Typed on this device, offline, as another closed it.
+    await write(id, ["送っていない"], true);
+    expect(await reopenChanged([id])).toEqual([]);
+    expect(await trashed(id)).toBe(true);
+    await sent();
+    expect(await reopenChanged([id])).toEqual([id]);
+  });
+
+  test("what the device that closed it writes after (an image going in place), marked with it: opens it nowhere", async () => {
+    const id = await tab(["牛乳"]);
+    await close(id);
+    const doc = await acquireDoc(id);
+    try {
+      await keepMarkWith(doc, id, () => appendParagraphs(doc, ["閉じたあとに入った"]));
+      await flushDoc(id);
+    } finally {
+      await releaseDoc(id);
+    }
+    await sent();
+    expect(await reopenChanged([id])).toEqual([]);
+    expect(await withDetachedDoc(id, extractText)).toContain("閉じたあとに入った");
+
+    // Not marked so (written without it): opened again.
+    await write(id, ["印なし"]);
+    expect(await reopenChanged([id])).toEqual([id]);
+  });
+
+  test("a mark is kept with a write only by the device that closed it, while closed so", async () => {
+    const id = await tab(["牛乳"]);
+    await close(id);
+    const before = await markOf(id);
+    // Opened again since: its mark is not changed.
+    await setNoteTrashed(id, false);
+    const doc = await acquireDoc(id);
+    try {
+      await keepMarkWith(doc, id, () => appendParagraphs(doc, ["開いてから"]));
+      expect(readClosed(doc)).toEqual(before);
+    } finally {
+      await releaseDoc(id);
+    }
   });
 });
 
@@ -212,7 +286,7 @@ describe("as another device's writing in a closed tab comes in", () => {
 
   test("taken in: the tab is opened again", async () => {
     const id = await tab(["牛乳"]);
-    await closeTab(ME, id);
+    await close(id);
     const engine = await startEngine();
     const batch = await elsewhere(id, ["オフラインで書いた"]);
     await (engine as unknown as { receive: (batch: unknown) => Promise<void> }).receive(batch);

@@ -86,6 +86,18 @@ export function setImageUrl(doc: Y.Doc, blockId: string, url: string, name: stri
   return true;
 }
 
+/** Gives each image whose url is one of `urls`' keys the url it maps to, wherever the body shows it. */
+export function replaceImageUrls(doc: Y.Doc, urls: ReadonlyMap<string, string>): void {
+  if (urls.size === 0) return;
+  doc.transact(() => {
+    for (const image of imageBlocks(bodyFragment(doc))) {
+      const url = image.getAttribute("url");
+      const to = typeof url === "string" ? urls.get(url) : undefined;
+      if (to) image.setAttribute("url", to);
+    }
+  });
+}
+
 /**
  * The draft's images a quick note's body shows, in the order it shows them,
  * each once: what the draft keeps, and what a save sends up.

@@ -378,8 +378,12 @@ async function purgeTargets(
 /** How far the device asking for a purge had a note, and which device it is. */
 type Seen = { through: number; deviceId: string };
 
-/** Edits looked at past what the asking device had: more, and the note is taken as written in. */
-const WRITTEN_PROBE = 200;
+/**
+ * Edits looked at past what the asking device had: more, and the note is
+ * taken as written in. A merge leaves a few of its own there (what was
+ * stored as the tab closed, and the mark it closed with), each read whole.
+ */
+const WRITTEN_PROBE = 20;
 
 /**
  * Whether a device other than the one asking wrote in a note past what it

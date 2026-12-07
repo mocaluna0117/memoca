@@ -491,6 +491,13 @@ export async function flushUploads(client: ConvexReactClient): Promise<void> {
       // A copy made for a lock waits for it: sent once the note is locked,
       // taken back if the lock does not go through.
       if (item.heldForLock && note?.locked !== true) continue;
+      if (!note) {
+        // A quick note tab put into another elsewhere and deleted for good,
+        // what this device wrote in it kept: the file goes up as the tab
+        // made of that (lib/quick/rescue), and waits for it.
+        const { rescueKey } = await import("@/lib/quick/rescue-stash");
+        if ((await getMeta(rescueKey(item.noteId), null)) !== null) continue;
+      }
       const locked = item.locked || note?.locked === true;
 
       if (locked) {

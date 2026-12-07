@@ -152,10 +152,11 @@ export async function cannotMerge(tabId: string, now = Date.now()): Promise<Merg
       .count(),
   ]);
   if (going + reserved > 0) return "uploading";
-  // Read once: the note it was saved to, its images, and whether it copies whole.
+  // Read once: the note it was saved to, its images and files, and whether it copies whole.
   const read = await withDetachedDoc(tabId, (doc) => ({
     saved: readSaved(doc),
     inPlace: imagesInPlace(doc),
+    files: attachmentRefs(doc),
     whole: copiedWhole(doc, copyOf(doc)),
   })).catch(() => null);
   if (!read) return "incomplete";
@@ -164,11 +165,22 @@ export async function cannotMerge(tabId: string, now = Date.now()): Promise<Merg
     return saved?.locked && !saved.purged ? "locked" : "saved";
   }
   if (!read.inPlace) return "uploading";
+  // Each file it shows up on the server: one another device added and has
+  // not sent yet would go, its tab deleted for good, before it could.
+  const rows = await database.attachments.bulkGet(read.files);
+  if (rows.some((row) => !row || row.status !== "committed")) return "uploading";
   return read.whole ? null : "unreadable";
 }
 
 /** How long, at most, what is added is waited on to be stored on the server. */
 export const STORED_WAIT_MS = 20_000;
+
+/**
+ * How long a tab put into another is asked to be deleted for good again,
+ * its deletion not seen here: past that, let go of (the server may never
+ * have had it; what it held is in the tab it went into).
+ */
+export const OWN_PURGE_MS = 3 * 24 * 60 * 60 * 1000;
 
 /**
  * Why nothing was put together, the tabs ready: not online (step 3 could
@@ -208,12 +220,15 @@ function copiedWhole(from: Y.Doc, copy: Y.Doc): boolean {
   );
 }
 
-/** Where a tab's document has got to: changed since, it holds what a copy taken then does not. */
-const stateOf = (tabId: string) =>
-  withStoredDoc(tabId, (doc) => Y.encodeStateVector(doc)).catch(() => null);
+/**
+ * Where a tab's document has got to, what it took out included (a state
+ * vector alone does not move for a deletion): changed since, it is not
+ * what a copy taken then holds.
+ */
+const stateOf = (tabId: string) => withStoredDoc(tabId, (doc) => Y.snapshot(doc)).catch(() => null);
 
-const same = (a: Uint8Array | null, b: Uint8Array | null) =>
-  a !== null && b !== null && a.length === b.length && a.every((byte, at) => byte === b[at]);
+const same = (a: Y.Snapshot | null, b: Y.Snapshot | null) =>
+  a !== null && b !== null && Y.equalSnapshots(a, b);
 
 const sameStamp = (a: Stamp, b: Stamp) => a.t === b.t && a.d === b.d;
 
@@ -328,12 +343,12 @@ export async function mergeTabs(
   // it had got to, to see whether it changes before it is closed, and how
   // far this device had it from the server, read first: what the copy holds
   // is never less than that.
-  const copies: { id: string; copy: Y.Doc; state: Uint8Array; through: number }[] = [];
+  const copies: { id: string; copy: Y.Doc; state: Y.Snapshot; through: number }[] = [];
   for (const id of chosen) {
     const through = (await db().bodies.get(id))?.throughSeq ?? 0;
     const read = await withStoredDoc(id, (doc) => {
       const copy = copyOf(doc);
-      return copiedWhole(doc, copy) ? { copy, state: Y.encodeStateVector(doc) } : null;
+      return copiedWhole(doc, copy) ? { copy, state: Y.snapshot(doc) } : null;
     }).catch(() => null);
     if (!read) return { kind: "refused", tabId: id, why: "unreadable" };
     copies.push({ id, through, ...read });
@@ -443,9 +458,10 @@ export async function mergeTabs(
 /**
  * The tabs this device put into another and has not seen deleted for good
  * yet: asked again (the network failed as they were, say). One no longer in
- * the trash as it was put there (opened again, lib/quick/closed) or gone
- * already is let go of; one the server does not delete, written in
- * elsewhere, is taken out of the trash.
+ * the trash as it was put there (opened again, lib/quick/closed), gone
+ * already, or asked for longer than {@link OWN_PURGE_MS} is let go of; one
+ * the server does not delete, written in elsewhere, is taken out of the
+ * trash.
  */
 export async function settleMergePurges(client: Purger): Promise<void> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
@@ -455,6 +471,7 @@ export async function settleMergePurges(client: Purger): Promise<void> {
   for (const [id, entry] of Object.entries(own)) {
     const note = await db().notes.get(id);
     if (
+      Date.now() - entry.at > OWN_PURGE_MS ||
       !note ||
       note.purged ||
       note.deletedAt === null ||

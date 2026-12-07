@@ -1,8 +1,10 @@
 "use client";
 
+import * as Y from "yjs";
 import { db, getMeta, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { isQuickTab } from "@/lib/quick/todo-id";
+import { openDoc } from "@/lib/sync/docs";
 import type { Stamp } from "@/lib/types";
 
 /**
@@ -12,13 +14,18 @@ import type { Stamp } from "@/lib/types";
  * in, where this device had written in it and not sent that: made a tab
  * of its own by lib/quick/rescue, if what was not sent changes what it
  * shows. Where it is put into another, a tab is copied as the device doing
- * it has it; what this one wrote and had not sent is not in it.
+ * it has it; what this one wrote and had not sent is not in it. What an
+ * editor open in this window had not stored yet is among what was not sent.
+ * Its files not sent yet wait while it is kept (lib/media/attachments
+ * flushUploads), to go up as the new tab's.
  */
 export type RescueStash = {
   noteId: string;
   snapshot: Uint8Array | null;
   updates: { data: Uint8Array; pushed: 0 | 1 }[];
   at: number;
+  /** When a window took it up to make it a tab (lib/quick/rescue): left alone by the others meanwhile. */
+  claimedAt?: number;
 };
 
 /**
@@ -54,14 +61,19 @@ export async function stashUnsent(noteId: string, purgedFor: string | undefined)
   if (purgedFor !== "merge") return false;
   const database = db();
   const rows = await database.updates.where("noteId").equals(noteId).toArray();
-  if (!rows.some((row) => row.pushed === 0)) return false;
+  const updates = rows.map((row) => ({ data: row.data, pushed: row.pushed }));
+  // Open in an editor here: what it holds and has not stored yet, which
+  // would go as its note does (sync/docs write).
+  const live = openDoc(noteId);
+  if (live) updates.push({ data: Y.encodeStateAsUpdate(live), pushed: 0 });
+  if (!updates.some((update) => update.pushed === 0)) return false;
   const snapshot = await database.snapshots.get(noteId);
   // A tab is never locked: sealed parts are not a tab's to keep.
   if (snapshot?.iv || rows.some((row) => row.iv)) return false;
   const stash: RescueStash = {
     noteId,
     snapshot: snapshot?.data ?? null,
-    updates: rows.map((row) => ({ data: row.data, pushed: row.pushed })),
+    updates,
     at: Date.now(),
   };
   await setMeta(rescueKey(noteId), stash);

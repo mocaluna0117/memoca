@@ -62,6 +62,8 @@ const REBASE_RETRY_MAX_MS = 5 * 60_000;
 const BODY_BATCH = 30;
 /** Folders, and notes, asked about per call when looking for ones the server has let go of. */
 const GHOST_BATCH = 200;
+/** How often, at most, quick note tabs put into another are seen to (settleQuickSoon). */
+const QUICK_SETTLE_MS = 5 * 60 * 1000;
 /** Notes whose bodies are pulled eagerly after the first sync. */
 const PREFETCH_LIMIT = 200;
 /**
@@ -198,6 +200,8 @@ export class SyncEngine {
   /** The notes a version of is being uploaded: not read again meanwhile (it is not saved as due yet). */
   private versionsUploading = new Set<string>();
   private checkingGhosts = false;
+  /** When quick note tabs put into another were last seen to (settleQuickSoon). */
+  private quickSettledAt = 0;
   /** Whether every note's name has been settled since this engine started (see receive). */
   private settledTitles = false;
   private listeners = new Set<Listener>();
@@ -701,6 +705,7 @@ export class SyncEngine {
         .then(({ fileAwaitingInbox }) => fileAwaitingInbox())
         .catch(() => 0);
       void this.dropGhosts();
+      this.settleQuickSoon();
       // Names two devices gave notes of one folder at once, and those from
       // before names were held to being a folder's own: numbered, the same
       // way on every device (lib/note-titles). Once everything is in, and
@@ -803,6 +808,25 @@ export class SyncEngine {
       if (result.truncated) at -= BODY_BATCH / 2;
     }
     return epochs;
+  }
+
+  /**
+   * Quick note tabs put into another whose deletion for good did not get
+   * through, and what was kept of tabs deleted so elsewhere (lib/quick/merge
+   * settleMergePurges, lib/quick/rescue): seen to now and then, in whichever
+   * window syncs, as the repair pass (lib/vault/reconcile) does in Memoca's
+   * own window, which may not be open beside the quick note.
+   */
+  private settleQuickSoon(): void {
+    if (this.stopped || Date.now() - this.quickSettledAt < QUICK_SETTLE_MS) return;
+    this.quickSettledAt = Date.now();
+    void (async () => {
+      const { settleMergePurges } = await import("@/lib/quick/merge");
+      await settleMergePurges(this.client).catch(() => undefined);
+      if (this.stopped) return;
+      const { settleRescues } = await import("@/lib/quick/rescue");
+      await settleRescues();
+    })().catch(() => undefined);
   }
 
   /**
