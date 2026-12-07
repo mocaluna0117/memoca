@@ -119,6 +119,24 @@ const SIGN_IN_LONGEST_WAIT_MS = 60_000;
 /** How long the server may take this device for no one, having known it, before that is said. */
 const SIGNED_OUT_SAID_AFTER_MS = 5_000;
 
+/**
+ * Whether a file whose upload the server let go of, its note deleted for
+ * good meanwhile, is a quick note tab's that may yet be kept as a tab of
+ * its own (lib/quick/rescue): its deletion not taken in here yet, or what
+ * was kept of the tab still to be made one. Sent up again then: refused
+ * while the tab is here, it waits, and then goes up as the new tab's.
+ */
+async function forTabKept(attachmentId: string, reason: string | undefined): Promise<boolean> {
+  if (reason !== "unknownAttachment") return false;
+  const database = db();
+  const item = await database.pendingUploads.get(attachmentId);
+  if (!item || !isQuickTab(item.noteId)) return false;
+  const note = await database.notes.get(item.noteId);
+  if (note) return !note.purged;
+  const { rescueKey } = await import("@/lib/quick/rescue-stash");
+  return (await database.meta.get(rescueKey(item.noteId))) !== undefined;
+}
+
 /** A refusal for want of sign-in: Convex runs the function as no one, and requireUser throws. */
 function signedOutError(error: unknown): boolean {
   const data = (error as { data?: unknown } | null)?.data as { code?: unknown } | undefined;
@@ -202,6 +220,10 @@ export class SyncEngine {
   private checkingGhosts = false;
   /** When quick note tabs put into another were last seen to (settleQuickSoon). */
   private quickSettledAt = 0;
+  /** When what was kept of quick note tabs deleted so elsewhere is next seen to (settleRescuesNow). */
+  private rescueTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Times in a row a kept tab was ready and not made (settleRescuesNow). */
+  private rescueRetries = 0;
   /** Whether every note's name has been settled since this engine started (see receive). */
   private settledTitles = false;
   private listeners = new Set<Listener>();
@@ -314,6 +336,8 @@ export class SyncEngine {
     this.unwatch = null;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    if (this.rescueTimer) clearTimeout(this.rescueTimer);
+    this.rescueTimer = null;
     this.unwatchOutbox?.();
     this.unwatchOutbox = null;
     this.unwatchVault?.();
@@ -627,12 +651,9 @@ export class SyncEngine {
       taken,
     );
     // Quick note tabs put into another elsewhere and deleted for good, with
-    // what was written in them here and not sent: made tabs of their own.
-    if (rescued.length > 0) {
-      await import("@/lib/quick/rescue")
-        .then(({ settleRescues }) => settleRescues())
-        .catch(() => undefined);
-    }
+    // what was written in them here and not sent: made tabs of their own,
+    // once nothing is written in them any more.
+    if (rescued.length > 0) await this.settleRescuesNow();
 
     // Notes being locked here: what came for them is stored and goes in no
     // open document (sealing-hold). Asked once it is stored.
@@ -833,6 +854,32 @@ export class SyncEngine {
       const { settleRescues } = await import("@/lib/quick/rescue");
       await settleRescues();
     })().catch(() => undefined);
+  }
+
+  /**
+   * What was kept of quick note tabs deleted for good elsewhere, put into
+   * another, made tabs of their own (lib/quick/rescue): those ready now,
+   * and the others once they are, seen to again then (written in, in
+   * another window, or an image being made ready for them meanwhile).
+   */
+  private async settleRescuesNow(): Promise<void> {
+    if (this.stopped) return;
+    const rescue = await import("@/lib/quick/rescue").catch(() => null);
+    if (!rescue || this.stopped) return;
+    await rescue.settleRescues().catch(() => undefined);
+    const wait = await rescue.rescuesDueIn().catch(() => null);
+    if (wait === null || this.stopped || this.rescueTimer) return;
+    // Ready still as it was seen to: it could not be made (it is tried
+    // again a few times, then left to settleQuickSoon and the repair pass).
+    this.rescueRetries = wait === 0 ? this.rescueRetries + 1 : 0;
+    if (this.rescueRetries > 3) return;
+    this.rescueTimer = setTimeout(
+      () => {
+        this.rescueTimer = null;
+        void this.settleRescuesNow();
+      },
+      Math.max(wait, 1_000),
+    );
   }
 
   /**
@@ -1528,7 +1575,7 @@ export class SyncEngine {
       await database.outbox.delete(opId);
       if (!entityId) return;
       const { uploadAgain, discardUploaded } = await import("@/lib/media/attachments");
-      if (reason && UPLOAD_AGAIN.has(reason)) {
+      if ((reason && UPLOAD_AGAIN.has(reason)) || (await forTabKept(entityId, reason))) {
         await uploadAgain(entityId);
         this.again = true;
       } else {

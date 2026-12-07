@@ -82,6 +82,7 @@ import {
 import { quickLimit } from "@/lib/quick/limits";
 import { mergeTabs } from "@/lib/quick/merge";
 import { keepMarkWith } from "@/lib/quick/closed";
+import { holdTab } from "@/lib/quick/rescue-stash";
 import { makeTabNote, onSavedChange, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { LockedTabQuestion, useTabQuestion } from "@/components/notes/locked-tab-question";
 import { rememberWrittenHere } from "@/lib/quick/written-here";
@@ -994,6 +995,9 @@ function Capture({
     const key = uuidv7();
     const name = file.name || "image";
     if (blockId) loadingIn.current.set(key, blockId);
+    // Deleted for good meanwhile, put into another elsewhere: what was kept
+    // of the tab here waits for the image (lib/quick/rescue-stash holdTab).
+    const held = holdTab(noteId).catch(() => async () => {});
     const job = chain.current
       .then(async () => {
         const prepared = await prepareUpload(file, allowance);
@@ -1023,6 +1027,7 @@ function Capture({
       .finally(() => {
         preparing.current.delete(key);
         loadingIn.current.delete(key);
+        void held.then((release) => release()).catch(() => undefined);
         if (mounted.current) report();
       });
     preparing.current.set(

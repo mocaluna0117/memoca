@@ -14,8 +14,8 @@ import "@/lib/quick/closed";
 import "@/lib/quick/rescue";
 import { appendBlocks, appendParagraphs, imageUrls } from "@/lib/quick/body";
 import { closeTab, openTab } from "@/lib/quick/draft";
-import { settleRescues } from "@/lib/quick/rescue";
-import { type RescueStash, rescueKey } from "@/lib/quick/rescue-stash";
+import { QUIET_MS, settleRescues } from "@/lib/quick/rescue";
+import { type RescueStash, holdTab, rescueKey } from "@/lib/quick/rescue-stash";
 import { makeTabNote, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { QUICK_TAB_PREFIX } from "@/lib/quick/todo-id";
 import { applyBatch } from "@/lib/sync/apply";
@@ -28,6 +28,8 @@ import { seedInbox } from "./helpers/seed";
 
 const ME = "user-1";
 const WAIT = { timeout: 10_000 };
+/** Once nothing has been written in what was kept for a while: when it is made a tab. */
+const later = () => Date.now() + QUIET_MS + 1;
 
 beforeEach(async () => {
   await resetLocalData();
@@ -125,7 +127,7 @@ describe("a tab put into another elsewhere and deleted for good, as that is take
     expect(await db().notes.get(id)).toBeUndefined();
     expect(await db().updates.where("noteId").equals(id).count()).toBe(0);
 
-    const made = await settleRescues();
+    const made = await settleRescues(later());
     expect(made).toHaveLength(1);
     const text = await withDetachedDoc(made[0]!, extractText);
     expect(text).toContain("牛乳");
@@ -135,11 +137,18 @@ describe("a tab put into another elsewhere and deleted for good, as that is take
     expect(await getMeta(rescueKey(id), null)).toBeNull();
   });
 
-  test("nothing written here and not sent: nothing kept", async () => {
+  test("nothing written here and not sent: kept a while (for what another window stores yet), then let go of", async () => {
     const id = await tab(["牛乳"]);
     const { rescued } = await applyBatch(purgeOf(id, "merge") as never);
+    expect(rescued).toEqual([id]);
+    expect(await settleRescues(later())).toEqual([]);
+    expect(await otherTabs()).toHaveLength(0);
+    expect(await getMeta(rescueKey(id), null)).toBeNull();
+  });
+
+  test("not held here at all: nothing kept", async () => {
+    const { rescued } = await applyBatch(purgeOf(`${QUICK_TAB_PREFIX}elsewhere`, "merge") as never);
     expect(rescued).toEqual([]);
-    expect(await settleRescues()).toEqual([]);
   });
 
   test("what was not sent changes nothing it shows (its close mark, say): kept, then let go of", async () => {
@@ -147,7 +156,7 @@ describe("a tab put into another elsewhere and deleted for good, as that is take
     await closeTab(ME, id);
     const { rescued } = await applyBatch(purgeOf(id, "merge") as never);
     expect(rescued).toEqual([id]);
-    expect(await settleRescues()).toEqual([]);
+    expect(await settleRescues(later())).toEqual([]);
     expect(await otherTabs()).toHaveLength(0);
     expect(await getMeta(rescueKey(id), null)).toBeNull();
   });
@@ -181,7 +190,7 @@ describe("a tab put into another elsewhere and deleted for good, as that is take
     await releaseDoc(id);
     await db().notes.update(noteId, { locked: true });
     await applyBatch(purgeOf(id, "merge") as never);
-    expect(await settleRescues()).toEqual([]);
+    expect(await settleRescues(later())).toEqual([]);
     expect(await otherTabs(noteId)).toHaveLength(0);
   });
 });
@@ -207,7 +216,7 @@ describe("what else a tab deleted so held here", () => {
     expect(server.calls).toHaveLength(0);
     expect(await db().pendingUploads.where("noteId").equals(id).count()).toBe(1);
 
-    const [made] = await settleRescues();
+    const [made] = await settleRescues(later());
     const waiting = await db().pendingUploads.toArray();
     expect(waiting.map((item) => item.noteId)).toEqual([made]);
     expect(await withDetachedDoc(made!, imageUrls)).toEqual([refFor(waiting[0]!.attachmentId)]);
@@ -223,7 +232,7 @@ describe("what else a tab deleted so held here", () => {
     await flushDoc(id);
     await releaseDoc(id);
     await applyBatch(purgeOf(id, "merge") as never);
-    const [made] = await settleRescues();
+    const [made] = await settleRescues(later());
     expect(await withDetachedDoc(made!, readSaved)).toMatchObject({ noteId });
   });
 
@@ -237,17 +246,94 @@ describe("what else a tab deleted so held here", () => {
     } finally {
       await releaseDoc(id);
     }
-    const [made] = await settleRescues();
+    const [made] = await settleRescues(later());
     expect(await withDetachedDoc(made!, extractText)).toContain("まだ保存していない");
+  });
+
+  test("written in after the deletion was taken in (in another window, say): added, and waited for", async () => {
+    // Everything sent; an editor open on it, as one in another window is.
+    const id = await tab(["牛乳"]);
+    const open = await acquireDoc(id);
+    try {
+      expect((await applyBatch(purgeOf(id, "merge") as never)).rescued).toEqual([id]);
+      // Stored by that editor after the deletion: its note is gone.
+      appendParagraphs(open, ["あとから保存された"]);
+      await flushDoc(id);
+    } finally {
+      await releaseDoc(id);
+    }
+    // Written in a moment ago: not yet.
+    expect(await settleRescues()).toEqual([]);
+    expect(await getMeta(rescueKey(id), null)).not.toBeNull();
+    const [made] = await settleRescues(later());
+    const text = await withDetachedDoc(made!, extractText);
+    expect(text).toContain("牛乳");
+    expect(text).toContain("あとから保存された");
+  });
+
+  test("an image being made ready as the deletion came in: waited for, then goes up as the new tab's", async () => {
+    const id = await tab(["牛乳"]);
+    const open = await acquireDoc(id);
+    // Being made ready, in some window of this device.
+    const release = await holdTab(id);
+    try {
+      await applyBatch(purgeOf(id, "merge") as never);
+      // However long it takes: not made a tab meanwhile.
+      expect(await settleRescues(later() + 60_000)).toEqual([]);
+      // Made ready: staged for the tab (its note gone), and put in its block.
+      const ref = await stageUpload({
+        noteId: id,
+        file: new File([], "写真.webp", { type: "image/webp" }),
+        prepared: { blob: new Blob([new Uint8Array(10)]), mime: "image/webp", width: 1, height: 1 },
+      });
+      appendBlocks(open, [{ kind: "image", url: ref, name: "写真.webp" }]);
+      await release();
+      // Let go of a moment ago: what it put in is stored a moment later.
+      expect(await settleRescues()).toEqual([]);
+      await flushDoc(id);
+    } finally {
+      await releaseDoc(id);
+    }
+    const [made] = await settleRescues(later());
+    const waiting = await db().pendingUploads.toArray();
+    expect(waiting.map((item) => item.noteId)).toEqual([made]);
+    expect(await withDetachedDoc(made!, imageUrls)).toEqual([refFor(waiting[0]!.attachmentId)]);
+  });
+
+  test("held by a window that went away long ago: not waited for", async () => {
+    const id = await tab(["牛乳"]);
+    await write(id, ["オフラインで書いた"], false);
+    await holdTab(id);
+    await applyBatch(purgeOf(id, "merge") as never);
+    expect(await settleRescues(later())).toEqual([]);
+    expect(await settleRescues(Date.now() + 6 * 60_000)).toHaveLength(1);
+  });
+
+  test("written in once its body is being written into the new tab: not taken any more", async () => {
+    const id = await tab(["牛乳"]);
+    const open = await acquireDoc(id);
+    try {
+      await applyBatch(purgeOf(id, "merge") as never);
+      const key = rescueKey(id);
+      const kept = (await getMeta<RescueStash | null>(key, null))!;
+      await setMeta(key, { ...kept, closed: true });
+      appendParagraphs(open, ["遅すぎた"]);
+      await flushDoc(id);
+      expect((await getMeta<RescueStash | null>(key, null))!.updates).toHaveLength(
+        kept.updates.length,
+      );
+    } finally {
+      await releaseDoc(id);
+    }
   });
 
   test("taken up by one window: not made again by another meanwhile", async () => {
     const id = await tab(["牛乳"]);
     await write(id, ["オフラインで書いた"], false);
     await applyBatch(purgeOf(id, "merge") as never);
-    const [first, second] = await Promise.all([settleRescues(), settleRescues()]);
+    const [first, second] = await Promise.all([settleRescues(later()), settleRescues(later())]);
     expect([...first, ...second]).toHaveLength(1);
-    expect(await settleRescues()).toEqual([]);
+    expect(await settleRescues(later())).toEqual([]);
   });
 
   test("held by another window a moment ago: left to it; held long ago: taken up", async () => {
@@ -257,10 +343,10 @@ describe("what else a tab deleted so held here", () => {
     const key = rescueKey(id);
     const kept = (await getMeta<RescueStash | null>(key, null))!;
     await setMeta(key, { ...kept, claim: { token: "other", at: Date.now() } });
-    expect(await settleRescues()).toEqual([]);
+    expect(await settleRescues(later())).toEqual([]);
     expect(await getMeta(key, null)).not.toBeNull();
     await setMeta(key, { ...kept, claim: { token: "other", at: Date.now() - 6 * 60_000 } });
-    expect(await settleRescues()).toHaveLength(1);
+    expect(await settleRescues(later())).toHaveLength(1);
     expect(await getMeta(key, null)).toBeNull();
   });
 
@@ -297,10 +383,10 @@ describe("what else a tab deleted so held here", () => {
       calls += 1;
       return calls === 2 ? (Promise.reject(new Error("disk full")) as never) : put(...args);
     });
-    expect(await settleRescues()).toEqual([]);
+    expect(await settleRescues(later())).toEqual([]);
     failing.mockRestore();
 
-    const made = await settleRescues();
+    const made = await settleRescues(later());
     expect(made).toHaveLength(1);
     expect(await otherTabs(id)).toHaveLength(1);
     const waiting = await db().pendingUploads.toArray();
@@ -310,6 +396,34 @@ describe("what else a tab deleted so held here", () => {
       waiting.map((item) => refFor(item.attachmentId)).sort(),
     );
     expect(await getMeta(rescueKey(id), null)).toBeNull();
+  });
+
+  test("stopped as a file was being staged again: staged again under the same id, no copy left over", async () => {
+    const id = await tab(["牛乳"]);
+    const ref = await stageUpload({
+      noteId: id,
+      file: new File([], "写真.webp", { type: "image/webp" }),
+      prepared: { blob: new Blob([new Uint8Array(10)]), mime: "image/webp", width: 1, height: 1 },
+    });
+    const doc = await acquireDoc(id);
+    appendBlocks(doc, [{ kind: "image", url: ref, name: "写真.webp" }]);
+    await flushDoc(id);
+    await releaseDoc(id);
+    await applyBatch(purgeOf(id, "merge") as never);
+
+    // Its waiting file stored, its row not.
+    const table = db().attachments;
+    const failing = vi
+      .spyOn(table, "put")
+      .mockImplementationOnce(() => Promise.reject(new Error("disk full")) as never);
+    expect(await settleRescues(later())).toEqual([]);
+    failing.mockRestore();
+
+    const [made] = await settleRescues(later());
+    const waiting = await db().pendingUploads.toArray();
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]!.noteId).toBe(made);
+    expect(await withDetachedDoc(made!, imageUrls)).toEqual([refFor(waiting[0]!.attachmentId)]);
   });
 
   /** A tab with an image pasted here and not sent, and a line not sent, deleted so; its rescue stopped after the new tab was made. */
@@ -330,7 +444,7 @@ describe("what else a tab deleted so held here", () => {
     const failing = vi
       .spyOn(table, "put")
       .mockImplementation(() => Promise.reject(new Error("disk full")) as never);
-    expect(await settleRescues()).toEqual([]);
+    expect(await settleRescues(later())).toEqual([]);
     failing.mockRestore();
     const [made] = await otherTabs(id);
     return { id, made: made!.noteId };
@@ -339,7 +453,7 @@ describe("what else a tab deleted so held here", () => {
   test("stopped part way, the new tab written in meanwhile: what was kept is still put in it", async () => {
     const { id, made } = await stoppedPartWay();
     await write(made, ["メモ"], false);
-    expect(await settleRescues()).toEqual([made]);
+    expect(await settleRescues(later())).toEqual([made]);
     const text = await withDetachedDoc(made, extractText);
     expect(text).toContain("メモ");
     expect(text).toContain("オフラインで書いた");
@@ -360,7 +474,7 @@ describe("what else a tab deleted so held here", () => {
     // Stopped once its new tab's id was chosen.
     await setMeta(rescueKey(id), { ...stash, tabId: "quick-tab-made" });
     await db().notes.update(noteId, { locked: true });
-    expect(await settleRescues()).toEqual(["quick-tab-made"]);
+    expect(await settleRescues(later())).toEqual(["quick-tab-made"]);
     expect(await withDetachedDoc("quick-tab-made", readSaved)).toMatchObject({ noteId });
   });
 });
@@ -412,8 +526,44 @@ describe("the sync engine", () => {
     await (engine as unknown as { receive: (batch: unknown) => Promise<void> }).receive(
       purgeOf(id, "merge"),
     );
+    // Made once nothing has been written in it for a moment.
+    await vi.waitFor(async () => expect(await otherTabs(id)).toHaveLength(1), WAIT);
     const made = await otherTabs(id);
-    expect(made).toHaveLength(1);
     expect(await withDetachedDoc(made[0]!.noteId, extractText)).toContain("オフラインで書いた");
+  }, 20_000);
+
+  test("a file of a tab deleted so, refused as it went up: sent again while the tab may yet be kept, let go of otherwise", async () => {
+    const engine = await startEngine([]);
+    const reject = (attachmentId: string) =>
+      (
+        engine as unknown as {
+          handleRejection: (
+            opId: string,
+            kind: string,
+            reason?: string,
+            entityId?: string,
+          ) => Promise<void>;
+        }
+      ).handleRejection("op", "attachment.commit", "unknownAttachment", attachmentId);
+    const staged = async (noteId: string) => {
+      const ref = await stageUpload({
+        noteId,
+        file: new File([], "写真.webp", { type: "image/webp" }),
+        prepared: { blob: new Blob([new Uint8Array(10)]), mime: "image/webp", width: 1, height: 1 },
+      });
+      const attachmentId = ref.slice(ref.lastIndexOf("/") + 1);
+      await db().pendingUploads.update(attachmentId, { reserved: true, storageId: "s" } as never);
+      return attachmentId;
+    };
+
+    // Its deletion not taken in here yet.
+    const tabFile = await staged(await tab(["牛乳"]));
+    await reject(tabFile);
+    expect(await db().pendingUploads.get(tabFile)).toMatchObject({ reserved: false });
+
+    // Another note's: let go of, as before.
+    const noteFile = await staged(await createNote({ folderId: null, title: "メモ" }));
+    await reject(noteFile);
+    expect(await db().pendingUploads.get(noteFile)).toBeUndefined();
   });
 });

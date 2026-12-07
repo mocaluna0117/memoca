@@ -257,6 +257,8 @@ export async function stageUpload(opts: {
    * image): not written here, nor the vault kept open for it.
    */
   recordedByCaller?: boolean;
+  /** The file's id, chosen and kept by the caller first: staged again under it, the same file. */
+  attachmentId?: string;
 }): Promise<string> {
   watchVault();
   if (opts.recordedByCaller) return stageHeld(opts);
@@ -273,7 +275,7 @@ export async function stageUpload(opts: {
 }
 
 async function stageHeld(opts: Parameters<typeof stageUpload>[0]): Promise<string> {
-  const attachmentId = uuidv7();
+  const attachmentId = opts.attachmentId ?? uuidv7();
   const category = categoryOf(opts.prepared?.mime ?? opts.file.type);
 
   const prepared =

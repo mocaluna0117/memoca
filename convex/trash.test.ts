@@ -2,6 +2,7 @@ import { convexTest } from "convex-test";
 import { register as registerRateLimiter } from "@convex-dev/rate-limiter/test";
 import { describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import { UNREFERENCED_GRACE_MS } from "./lib/constants";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -348,6 +349,34 @@ describe("purging a note whose words went into another (a quick note tab put int
       const file = await photo(t);
       expect(file.deletedAt).toBeNull();
       expect(file.unreferencedAt).toBeNull();
+    });
+
+    test("shown by nothing, every note told: kept for the grace a file just unused has, then swept", async () => {
+      const t = setup();
+      const as = await signedIn(t);
+      const through = await merged(t, as);
+      const n2 = await t.run(async (ctx) =>
+        (await ctx.db.query("notes").collect()).find((n) => n.noteId === "n2")!,
+      );
+      await as.mutation(api.attachments.reportRefs, {
+        noteId: "n2",
+        throughSeq: n2.lastUpdateSeq,
+        refs: [],
+      });
+      const before = Date.now();
+      await purge(as, through);
+      expect(await purged(t)).toBe(true);
+      const file = await photo(t);
+      expect(file.deletedAt).toBeNull();
+      expect(file.storageId).not.toBeNull();
+      expect(file.unreferencedAt).toBeGreaterThanOrEqual(before);
+
+      await t.mutation(internal.attachments.sweepUnreferenced, { now: Date.now() + DAY });
+      expect((await photo(t)).deletedAt).toBeNull();
+      await t.mutation(internal.attachments.sweepUnreferenced, {
+        now: Date.now() + UNREFERENCED_GRACE_MS + DAY,
+      });
+      expect((await photo(t)).deletedAt).not.toBeNull();
     });
   });
 

@@ -300,7 +300,14 @@ async function writePieces(handle: Handle, pieces: Uint8Array[]): Promise<void> 
 async function write(handle: Handle, merged: Uint8Array): Promise<"stored" | "kept" | "dropped"> {
   const database = db();
   const note = await database.notes.get(handle.noteId);
-  if (!note) return "dropped";
+  if (!note) {
+    // A quick note tab deleted for good as it was put into another
+    // elsewhere, what was kept of it not yet made a tab: added to that
+    // (lib/quick/rescue-stash). Written in another window, or an image put
+    // in, after the deletion was taken in.
+    const { appendLate } = await import("@/lib/quick/rescue-stash");
+    return (await appendLate(handle.noteId, merged)) ? "stored" : "dropped";
+  }
 
   const opId = uuidv7();
   let data = merged;

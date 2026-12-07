@@ -99,6 +99,12 @@ export const META = {
    * `quickRescue:<tab>`, until it is made a tab of its own (lib/quick/rescue).
    */
   quickRescue: "quickRescue",
+  /**
+   * An image being made ready for a quick note tab in some window of this
+   * device: under `quickRescueHold:<tab>:<id>`, while it is, so that a tab
+   * deleted so meanwhile waits for it to be put in (lib/quick/rescue-stash).
+   */
+  quickRescueHold: "quickRescueHold",
   /** Images written again as WebP whose replacement the server has yet to hear of. */
   replacedToTell: "replacedToTell",
   /** Images that, written again as WebP, came to no less (or are animated): not offered again. */

@@ -68,6 +68,14 @@ async function purgeNote(
     const live = row.status === "committed";
     // Copied into another note that still shows it: it stays, for that note.
     if (live && (await isInUse(ctx, note.userId, row.attachmentId))) continue;
+    if (live && purgedFor === "merge") {
+      // A quick note tab put into another: a device that pasted it there
+      // and had not sent that yet makes a tab of what it wrote, showing
+      // the file (src/lib/quick/rescue). Kept for it, as a file just
+      // unused is: the sweep deletes it if nothing shows it by then.
+      await ctx.db.patch(row._id, { unreferencedAt: now });
+      continue;
+    }
     if (live && !(await othersReported())) {
       // Another note may show it without having said so yet. Deleting it now
       // would take it from that note on every device, so the sweep deletes

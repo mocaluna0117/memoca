@@ -6,9 +6,10 @@ import { db } from "@/lib/db";
 import { META } from "@/lib/db/meta";
 import { discardStaged, refFor, stageUpload } from "@/lib/media/attachments";
 import { copiedBlob } from "@/lib/media/blob-copy";
+import { idFromRef } from "@/lib/media/ref";
 import { appendQuickBody, quickKey, replaceImageUrls } from "@/lib/quick/body";
 import { newTabId } from "@/lib/quick/draft";
-import { type RescueStash, rescueKey } from "@/lib/quick/rescue-stash";
+import { type RescueStash, heldNow, rescueKey } from "@/lib/quick/rescue-stash";
 import { makeTabNote, readSaved, writeSaved } from "@/lib/quick/tabs";
 import { acquireDoc, flushDoc, releaseDoc } from "@/lib/sync/docs";
 import { attachmentRefs, extractText } from "@/lib/sync/ydoc";
@@ -27,14 +28,23 @@ import { attachmentRefs, extractText } from "@/lib/sync/ydoc";
  * saved to a note that is locked now: what it holds is that note's, which
  * a tab is not to show unencrypted.
  *
+ * Begun once nothing has been written in it for a moment (see
+ * {@link QUIET_MS}), and no window is making an image ready for it: what
+ * an editor in another window stores after the deletion, or an image put
+ * in then, is added to what was kept (lib/quick/rescue-stash).
+ *
  * Done a step at a time, each step kept in the stash as it is done (the
- * new tab's id, each file staged again), so that one stopped part way is
- * taken up again where it stopped: one tab made, each file staged once,
- * the body written once, with its files' new references in it.
+ * new tab's id, each file's new id, then each file staged again under it),
+ * so that one stopped part way is taken up again where it stopped: one
+ * tab made, each file staged once, the body written once, with its files'
+ * new references in it.
  */
 
 /** How long a window that took a kept tab up has, at each step, before another may take it up. */
 const CLAIM_MS = 5 * 60 * 1000;
+
+/** How long nothing is to have been written in a kept tab before it is made a tab. */
+export const QUIET_MS = 5_000;
 
 /** A tab's document as stored: all of it, or only what the server had. */
 function build(stash: RescueStash, sentOnly: boolean): Y.Doc {
@@ -51,8 +61,10 @@ const holds = (doc: Y.Doc) =>
   extractText(doc, Number.POSITIVE_INFINITY).trim() !== "" || attachmentRefs(doc).length > 0;
 
 /**
- * Changes a kept tab, while this window holds it (`token`), its hold
- * renewed: null takes it out. Whether this window still held it.
+ * Changes a kept tab as it is stored, while this window holds it
+ * (`token`), its hold renewed: null takes it out. What was written in it
+ * meanwhile stays (rescue-stash appendLate). Whether this window still
+ * held it.
  */
 async function change(
   noteId: string,
@@ -107,46 +119,68 @@ async function dropFiles(from: string): Promise<void> {
  */
 async function rescue(first: RescueStash, token: string): Promise<string | null> {
   let stash = first;
-  const keep = async (next: RescueStash) => {
-    if (!(await change(stash.noteId, token, () => next))) throw new Error("let go of");
-    stash = next;
+  // Each step kept on what is stored, not on this copy of it: what was
+  // written in it meanwhile is not taken out again.
+  const keep = async (patch: (stored: RescueStash) => Partial<RescueStash>) => {
+    let kept: RescueStash | undefined;
+    const held = await change(stash.noteId, token, (stored) => {
+      kept = { ...stored, ...patch(stored) };
+      return kept;
+    });
+    if (!held || !kept) throw new Error("let go of");
+    stash = kept;
   };
 
   // Decided once, before anything is made: taken up again, it is made on
   // (one saved to a note locked since is then that note's tab, which the
   // repair pass sees to, lib/quick/locked-tabs).
   if (!stash.tabId && !(await toRescue(stash))) {
-    if (await change(stash.noteId, token, () => null)) await dropFiles(stash.noteId);
+    // Let go of as it was judged: written in since, judged again later.
+    let dropped = false;
+    await change(stash.noteId, token, (stored) => {
+      if (stored.updates.length !== stash.updates.length) return { ...stored, claim: undefined };
+      dropped = true;
+      return null;
+    });
+    if (dropped) await dropFiles(stash.noteId);
     return null;
   }
 
   // Its id first, kept: taken up again, the same tab.
   const tabId = stash.tabId ?? newTabId();
-  if (!stash.tabId) await keep({ ...stash, tabId });
+  if (!stash.tabId) await keep(() => ({ tabId }));
   if (!(await db().notes.get(tabId))) await makeTabNote(tabId);
 
-  // Its files not sent, each staged again as the new tab's, and kept so.
-  // Each copied in memory first (a file read from the device and written
-  // again can be lost in WebKit: lib/media/blob-copy).
+  // Its files not sent, each staged again as the new tab's under an id
+  // kept first: taken up again, staged under the same one, if it was not
+  // yet. Each copied in memory first (a file read from the device and
+  // written again can be lost in WebKit: lib/media/blob-copy).
   const waiting = await db().pendingUploads.where("noteId").equals(stash.noteId).toArray();
   for (const item of waiting) {
     const from = refFor(item.attachmentId);
-    if (stash.files?.[from]) continue;
+    if (!stash.files?.[from]) {
+      const to = refFor(uuidv7());
+      await keep((stored) => ({ files: { ...stored.files, [from]: stored.files?.[from] ?? to } }));
+    }
+    const attachmentId = idFromRef(stash.files![from]!)!;
+    // Staged under it already (and maybe sent): as it is.
+    if (await db().attachments.get(attachmentId)) continue;
     const blob = await copiedBlob(item.blob);
-    const ref = await stageUpload({
+    await stageUpload({
       noteId: tabId,
       file: new File([blob], item.name, { type: item.mime }),
       prepared: { blob, mime: item.mime, width: item.width ?? 0, height: item.height ?? 0 },
+      attachmentId,
     });
-    await keep({ ...stash, files: { ...stash.files, [from]: ref } });
   }
 
   // Its body, with its files' new references, written once: so marked,
   // not told by what the tab holds (written in meanwhile, it would not be).
-  // Stopped between the two, it is written twice, never not at all.
+  // Closed first, as it is stored then: nothing written in it after is
+  // taken, and all that was is in it. Stopped between the two, it is
+  // written twice, never not at all.
   if (!stash.written) {
-    // Still this window's to write.
-    await keep(stash);
+    await keep(() => ({ closed: true }));
     const all = build(stash, false);
     try {
       replaceImageUrls(all, new Map(Object.entries(stash.files ?? {})));
@@ -164,7 +198,7 @@ async function rescue(first: RescueStash, token: string): Promise<string | null>
     } finally {
       all.destroy();
     }
-    await keep({ ...stash, written: true });
+    await keep(() => ({ written: true }));
   }
 
   // Its old files let go of only while this window still held it.
@@ -173,25 +207,63 @@ async function rescue(first: RescueStash, token: string): Promise<string | null>
 }
 
 /**
- * Each kept tab made a tab of its own, or let go of (see above). Those no
- * window holds are taken up first, in one go, so that one window alone
- * works on each; one stopped part way is let go of, to be taken up again
- * (here, by the repair pass, or by another window). The tabs made.
+ * Whether a kept tab is ready to be taken up: being written already, or
+ * nothing written in it for {@link QUIET_MS} and no image being made ready
+ * for it.
  */
-export async function settleRescues(): Promise<string[]> {
+async function ready(stash: RescueStash, now: number): Promise<boolean> {
+  if (stash.closed) return true;
+  return now - stash.at >= QUIET_MS && !(await heldNow(stash.noteId, now));
+}
+
+/** Whether no window holds a kept tab, or the one that did has not been heard of for too long. */
+const free = (stash: RescueStash, now: number) => !stash.claim || now - stash.claim.at > CLAIM_MS;
+
+/**
+ * How long until a kept tab no window holds is ready to be taken up (see
+ * {@link ready}): 0 for one that is, null for none. For the sync engine,
+ * to settle them then.
+ */
+export async function rescuesDueIn(now = Date.now()): Promise<number | null> {
+  const rows = await db().meta.where("key").startsWith(`${META.quickRescue}:`).toArray();
+  let soonest: number | null = null;
+  for (const stash of rows.map((row) => row.value as RescueStash)) {
+    if (!free(stash, now)) continue;
+    const quietIn = stash.closed ? 0 : Math.max(QUIET_MS - (now - stash.at), 0);
+    // Held: looked at again a while later.
+    const wait = quietIn > 0 ? quietIn : (await ready(stash, now)) ? 0 : QUIET_MS;
+    soonest = soonest === null ? wait : Math.min(soonest, wait);
+  }
+  return soonest;
+}
+
+/**
+ * Each kept tab made a tab of its own, or let go of (see above). Those no
+ * window holds and that are ready (see {@link ready}) are taken up first,
+ * in one go, so that one window alone works on each; one stopped part way
+ * is let go of, to be taken up again (here, by the repair pass, or by
+ * another window). The tabs made.
+ */
+export async function settleRescues(now = Date.now()): Promise<string[]> {
   const database = db();
   const token = uuidv7();
-  const now = Date.now();
+  const rows = await database.meta.where("key").startsWith(`${META.quickRescue}:`).toArray();
+  const due = new Set<string>();
+  for (const stash of rows.map((row) => row.value as RescueStash)) {
+    if (free(stash, now) && (await ready(stash, now))) due.add(stash.noteId);
+  }
+  if (due.size === 0) return [];
   const claimed = await database.transaction("rw", database.meta, async () => {
-    const rows = await database.meta.where("key").startsWith(`${META.quickRescue}:`).toArray();
-    const free = rows
-      .map((row) => row.value as RescueStash)
-      .filter((stash) => !stash.claim || now - stash.claim.at > CLAIM_MS)
-      .map((stash) => ({ ...stash, claim: { token, at: now } }));
-    await database.meta.bulkPut(
-      free.map((stash) => ({ key: rescueKey(stash.noteId), value: stash })),
-    );
-    return free;
+    const taken: RescueStash[] = [];
+    for (const noteId of due) {
+      const stash = (await database.meta.get(rescueKey(noteId)))?.value as RescueStash | undefined;
+      // Taken up by another window, or written in, since it was read.
+      if (!stash || !free(stash, now) || (!stash.closed && now - stash.at < QUIET_MS)) continue;
+      const claim = { token, at: Date.now() };
+      await database.meta.put({ key: rescueKey(noteId), value: { ...stash, claim } });
+      taken.push({ ...stash, claim });
+    }
+    return taken;
   });
   const made: string[] = [];
   for (const stash of claimed) {
