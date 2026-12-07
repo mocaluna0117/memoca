@@ -74,13 +74,12 @@ export async function sealingSince(noteId: string): Promise<number | undefined> 
 }
 
 /**
- * Waits while a note is held on this device (see {@link holdWhileSealing}),
- * for `most` ms at most: what is written in it next is then written for the
- * note as the lock leaves it.
+ * Waits while a note is held on this device (see {@link holdWhileSealing}):
+ * what is written in it next is then written for the note as the lock
+ * leaves it. A hold ends with the lock, or with the window holding it.
  */
-export async function untilSealed(noteId: string, most = 60_000): Promise<void> {
-  const until = Date.now() + most;
-  while ((await sealingSince(noteId)) !== undefined && Date.now() < until) {
+export async function untilSealed(noteId: string): Promise<void> {
+  while ((await sealingSince(noteId)) !== undefined) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }

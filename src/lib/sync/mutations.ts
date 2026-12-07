@@ -552,8 +552,22 @@ export async function settleAllNoteTitles(): Promise<void> {
   }
 }
 
-/** Writes a note's title, as it is given. */
-async function writeTitle(noteId: string, title: string): Promise<void> {
+/** Each note's title writes, one after another: one waiting on a lock lands before the next. */
+const titleWrites = new Map<string, Promise<void>>();
+
+/** Writes a note's title, as it is given, after any write of it still under way. */
+function writeTitle(noteId: string, title: string): Promise<void> {
+  const before = titleWrites.get(noteId) ?? Promise.resolve();
+  const next = before.then(() => writeTitleNow(noteId, title));
+  const settled = next.catch(() => undefined);
+  titleWrites.set(noteId, settled);
+  void settled.then(() => {
+    if (titleWrites.get(noteId) === settled) titleWrites.delete(noteId);
+  });
+  return next;
+}
+
+async function writeTitleNow(noteId: string, title: string): Promise<void> {
   const database = db();
   let note = await database.notes.get(noteId);
   if (!note) return;

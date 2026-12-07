@@ -1,6 +1,8 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as Y from "yjs";
+import { ctx } from "@/lib/crypto/context";
+import { open } from "@/lib/crypto/primitives";
 import { prepareVault, vault } from "@/lib/crypto/vault";
 import { db, resetLocalData, setMeta } from "@/lib/db";
 import { META } from "@/lib/db/meta";
@@ -27,7 +29,10 @@ beforeEach(async () => {
   (await prepareVault("パスワード", FAST_ARGON)).adopt();
 });
 
-afterEach(() => vault.lock());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vault.lock();
+});
 
 /** A note with a line in it, everything of it sent and this device caught up. */
 async function noteWith(line: string) {
@@ -185,4 +190,89 @@ test("a first line queued in plain for a note locked since is not sent, the rest
   expect(pushed).toHaveLength(1);
   expect(pushed[0]).toMatchObject({ kind: "note", noteId, pin: { pinned: true } });
   expect(await db().outbox.count()).toBe(0);
+});
+
+/** The note's key made by the next lock, kept as it is made. */
+function keepLockKey(): { key?: CryptoKey; epoch?: number } {
+  const kept: { key?: CryptoKey; epoch?: number } = {};
+  const real = vault.createNoteKey.bind(vault);
+  vi.spyOn(vault, "createNoteKey").mockImplementation(async (noteId, epoch) => {
+    const made = await real(noteId, epoch);
+    kept.key = made.key;
+    kept.epoch = epoch;
+    return made;
+  });
+  return kept;
+}
+
+const titleIn = async (
+  noteId: string,
+  key: CryptoKey,
+  epoch: number,
+  sealed: { ct: ArrayBuffer; iv: ArrayBuffer },
+) =>
+  new TextDecoder().decode(
+    await open(
+      key,
+      new Uint8Array(sealed.ct),
+      new Uint8Array(sealed.iv),
+      ctx.noteTitle(noteId, epoch),
+    ),
+  );
+
+const quietServer = (onLock: (args: Record<string, unknown>) => Promise<void> | void = () => {}) =>
+  fakeConvex({
+    "attachments:urls": () => ({}),
+    "sync:push": (args) => ({
+      serverTime: Date.now(),
+      activePeers: 0,
+      shouldCompact: [],
+      results: (args.ops as { opId: string }[]).map((op) => ({ opId: op.opId, status: "ok" })),
+    }),
+    "vault:lockNote": async (args) => {
+      await onLock(args);
+      return { status: "ok" };
+    },
+  });
+
+test("a rename made as the lock gets ready (before it holds the note) is the title it seals", async () => {
+  const noteId = await noteWith("メモ");
+  const kept = keepLockKey();
+  const real = vault.createNoteKey.getMockImplementation()!;
+  vi.mocked(vault.createNoteKey).mockImplementation(async (id, epoch) => {
+    await renameNote(noteId, "新しい名前");
+    return real(id, epoch);
+  });
+  let sealed: { ct: ArrayBuffer; iv: ArrayBuffer } | undefined;
+  const server = quietServer((args) => {
+    sealed = args.titleSealed as typeof sealed;
+  });
+  expect(await lockNote(server.client, noteId)).toMatchObject({ status: "ok" });
+  expect(await titleIn(noteId, kept.key!, kept.epoch!, sealed!)).toBe("新しい名前");
+});
+
+test("renames typed one after another as the note is locked land in the order typed", async () => {
+  const noteId = await noteWith("メモ");
+  const kept = keepLockKey();
+  const typed: Promise<void>[] = [];
+  const server = quietServer(async () => {
+    typed.push(renameNote(noteId, "A", { settle: false }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    typed.push(renameNote(noteId, "AB", { settle: false }));
+    // The lock lets go after both are waiting, the later begun nearer its end.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  });
+  // fake-indexeddb gives the stored wrapped key back mangled: the lock's key, as unwrapped.
+  vi.spyOn(vault, "noteKey").mockImplementation(async () => kept.key!);
+  expect(await lockNote(server.client, noteId)).toMatchObject({ status: "ok" });
+  await Promise.all(typed);
+  // In the order they were queued, each sealed under the lock's key.
+  const queued = (await db().outbox.orderBy("createdAt").toArray())
+    .map((entry) => entry.payload as { title?: { sealed?: { ct: ArrayBuffer; iv: ArrayBuffer } } })
+    .filter((payload) => payload.title?.sealed);
+  const titles = [];
+  for (const payload of queued) {
+    titles.push(await titleIn(noteId, kept.key!, kept.epoch!, payload.title!.sealed!));
+  }
+  expect(titles).toEqual(["A", "AB"]);
 });

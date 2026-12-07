@@ -172,8 +172,10 @@ async function lockOnce(
       // A note with no title (a quick note, say) is named by its first line,
       // which cannot be read once it is locked: that line becomes its title,
       // sealed with it, so it is still told apart in the list.
-      const name = noteName(note.title, note.preview || body.text);
-      const title = !name.standIn ? (note.title ?? "") : name.untitled ? "" : name.text;
+      // As the note is now: a rename made since it was first read (as the
+      // copies were made) is in the title sealed, not lost with the plain one.
+      const name = noteName(now.title, now.preview || body.text);
+      const title = !name.standIn ? (now.title ?? "") : name.untitled ? "" : name.text;
       const titleSealed = await seal(
         key,
         new TextEncoder().encode(title),
@@ -226,7 +228,7 @@ async function lockOnce(
         title: null,
         titleSealed: { ct: toArrayBuffer(titleSealed.ct), iv: toArrayBuffer(titleSealed.iv) },
         preview: null,
-        ts: { ...note.ts, lock: ts, title: ts },
+        ts: { ...now.ts, lock: ts, title: ts },
       });
       await database.bodies.put({
         noteId,
