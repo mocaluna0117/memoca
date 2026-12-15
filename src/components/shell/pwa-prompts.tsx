@@ -82,7 +82,9 @@ export function PwaPrompts() {
     // taking over. It is news only if it is of another build than this
     // page's scripts: not a first visit's, not one claiming a page loaded
     // past it (a hard reload), and not one found as this page came, new,
-    // from the network (the shells are fetched from it first).
+    // from the network. A page opened from the copy the worker kept is of
+    // the worker's own build (sw.ts): the first open after an update is of
+    // the version before, and told so as the new one takes over.
     const onTakeover = () => {
       const worker = workers.controller;
       if (!worker) return;

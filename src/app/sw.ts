@@ -9,11 +9,22 @@ import {
   NetworkFirst,
   NetworkOnly,
   type PrecacheEntry,
+  type RouteHandler,
+  type RouteHandlerCallbackOptions,
+  type RuntimeCaching,
   Serwist,
   type SerwistGlobalConfig,
   type SerwistPlugin,
 } from "serwist";
-import { PAGES_CACHE, SHELL_CACHE } from "@/lib/db/caches";
+import { PAGES_CACHE, PREVIOUS_BUILD_CACHE, SHELL_CACHE } from "@/lib/db/caches";
+import {
+  BUILD_HEADER,
+  changesAccount,
+  isBuildFile,
+  keepsAsShell,
+  leftBehind,
+  opensKeptFirst,
+} from "@/lib/pwa/shells";
 import { MEDIA_CACHE, isOwnStorage } from "@/lib/media/media-cache";
 import webpAsset from "@/lib/media/webp-asset.json";
 import argonAsset from "@/lib/crypto/argon-asset.json";
@@ -55,6 +66,22 @@ const isPage = (request: Request, event: ExtendableEvent) =>
 
 /** An address with what a share sheet sent, which Next writes into the page. */
 const holdsShare = (url: URL) => SHARED.some((name) => url.searchParams.has(name));
+
+/** The kept shells being let go, for someone signing in or out: what a shell is looked up after. */
+let forgotten: Promise<unknown> = Promise.resolve();
+/** How many times they have been: a page fetched before is not kept after. */
+let forgetCount = 0;
+
+/**
+ * Lets go of the kept shells: they hold the last account's token and who it
+ * was, and would open the app as that account, on its data, for whoever
+ * signs in next (see changesAccount).
+ */
+function forgetShells(): Promise<unknown> {
+  forgetCount += 1;
+  forgotten = caches.delete(SHELL_CACHE).catch(() => false);
+  return forgotten;
+}
 
 /**
  * The page the browser started fetching along with the navigation
@@ -114,19 +141,39 @@ const serwist: Serwist = new Serwist({
       // (to sign in) is not a copy worth keeping, whether it comes as one (to
       // a load) or followed already (to the worker's own request); nor is a
       // page loaded with what was shared, which would stay on the device.
+      //
+      // A load is served the copy kept at once, when it is this version's own
+      // (opensKeptFirst): the server, asked all the same (by the browser's
+      // preload of the page), only replaces the copy for the next one. Every
+      // load used to wait on it rendering the page for the account, half a
+      // second and more, two when it had been asleep. What may have changed
+      // meanwhile, the page finds out by itself (components/shell/
+      // session-check.tsx): the session ended, or someone else's begun.
       matcher: ({ url, request, event, sameOrigin }) =>
         sameOrigin && SHELLS.has(url.pathname) && isPage(request, event),
       handler: {
         handle: async ({ request, url, event }) => {
+          await forgotten;
           const cache = await caches.open(SHELL_CACHE);
+          const shared = holdsShare(url);
+          const asked = forgetCount;
+          const keep = (response: Response) =>
+            keepsAsShell(response, shared) && asked === forgetCount
+              ? cache.put(url.pathname, response.clone())
+              : Promise.resolve();
+          const loaded = event instanceof FetchEvent && request.mode === "navigate" && !shared;
+          const kept = loaded ? await cache.match(url.pathname) : undefined;
+          const fresh = (async () => (await preloaded(event)) ?? (await fetch(request)))();
+          if (kept && opensKeptFirst(kept.headers.get(BUILD_HEADER), MEMOCA_BUILD)) {
+            event.waitUntil(fresh.then(keep).catch(() => undefined));
+            return kept;
+          }
           try {
-            const response = (await preloaded(event)) ?? (await fetch(request));
-            if (response.ok && !response.redirected && !holdsShare(url)) {
-              event.waitUntil(cache.put(url.pathname, response.clone()));
-            }
+            const response = await fresh;
+            event.waitUntil(keep(response));
             return response;
           } catch (cause) {
-            const cached = await cache.match(url.pathname);
+            const cached = kept ?? (await cache.match(url.pathname));
             if (cached) return cached;
             // Never kept: the offline page, as for any other page. Serwist's
             // `fallbacks` reach only its own strategies, which this is not.
@@ -249,6 +296,20 @@ const serwist: Serwist = new Serwist({
         ],
       }),
     },
+    {
+      // A script or style this version's precache does not list: one of the
+      // version before, for a page of it still open, put aside as this one
+      // started (keepPreviousBuild), or, while that is under way, still in
+      // the precache; else as the default rules have it. Each name is of one
+      // file's content only, so any copy found is the one asked for.
+      matcher: ({ url, sameOrigin }) => sameOrigin && isBuildFile(url),
+      handler: {
+        handle: async (options) =>
+          (await caches.match(options.request, { cacheName: PREVIOUS_BUILD_CACHE })) ??
+          (await caches.match(options.request, { cacheName: serwist.precacheStrategy.cacheName })) ??
+          byDefault(options),
+      },
+    },
     ...defaultCache,
   ],
   fallbacks: {
@@ -261,7 +322,68 @@ const serwist: Serwist = new Serwist({
   },
 });
 
-serwist.addEventListeners();
+/** What the first of the default rules to take a request makes of it, as Serwist would pick it. */
+function byDefault(options: RouteHandlerCallbackOptions): Promise<Response> {
+  const { request, url, event } = options;
+  const sameOrigin = url.origin === self.location.origin;
+  const rule = defaultCache.find(({ matcher, method = "GET" }: RuntimeCaching) => {
+    if (method !== request.method) return false;
+    if (matcher instanceof RegExp) return matcher.test(url.href);
+    if (typeof matcher === "string") return new URL(matcher, self.location.href).href === url.href;
+    return Boolean(matcher({ url, request, event, sameOrigin }));
+  });
+  const handler: RouteHandler | undefined = rule?.handler;
+  if (!handler) return fetch(request);
+  return typeof handler === "function" ? handler(options) : handler.handle(options);
+}
+
+/**
+ * Puts aside the version before's scripts and styles, which Serwist drops
+ * from the precache as this version starts. A page of it still open, which
+ * this version takes over as it starts, loads the parts of the app it needs
+ * as it goes (a view, the editor) by their names, which the server no longer
+ * has: and a page is of the version before for a while after each update,
+ * when it opens from a shell kept before it. The version before that one's
+ * are let go; the same version installed again keeps what is put aside.
+ */
+async function keepPreviousBuild(): Promise<void> {
+  const precache = await caches.open(serwist.precacheStrategy.cacheName);
+  const requests = await precache.keys();
+  const listed = new Set(serwist.getUrlsToPrecacheKeys().values());
+  const leaving = leftBehind(
+    requests.map((request) => request.url),
+    listed,
+  );
+  if (leaving.length === 0) return;
+  await caches.delete(PREVIOUS_BUILD_CACHE);
+  const previous = await caches.open(PREVIOUS_BUILD_CACHE);
+  for (const { key, address } of leaving) {
+    const response = await precache.match(key);
+    if (response) await previous.put(address, response);
+  }
+}
+
+// Someone signing in or out: the kept shells, the last account's, let go
+// (changesAccount). Not answered here: the request goes on as it would.
+// Before Serwist's own, as a listener after one that answers (respondWith)
+// is not called at all: the sign-in page would never reach it.
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (url.origin === self.location.origin && changesAccount(url)) event.waitUntil(forgetShells());
+});
+
+// Serwist's own listeners, but for its start, which drops the version
+// before's files from the precache: put aside first (keepPreviousBuild).
+self.addEventListener("install", serwist.handleInstall);
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    keepPreviousBuild()
+      .catch(() => undefined)
+      .then(() => serwist.handleActivate(event)),
+  );
+});
+self.addEventListener("fetch", serwist.handleFetch);
+self.addEventListener("message", serwist.handleCache);
 
 /** A reminder as the server sends it (convex/push.ts). */
 type Pushed = { title?: string; body?: string; tag?: string; url?: string };

@@ -2,7 +2,9 @@
 import { NextRequest } from "next/server";
 import { describe, expect, test } from "vitest";
 import { ACCOUNTLESS, ASKED_FOR } from "@/lib/auth/next";
+import { PAGE_BUILD } from "@/lib/build";
 import { NONCE_HEADER, contentSecurityPolicy } from "@/lib/csp";
+import { BUILD_HEADER } from "@/lib/pwa/shells";
 import { config, proxy } from "@/proxy";
 
 /** What the workspace layout will read under ASKED_FOR, as Next hands it over. */
@@ -36,6 +38,14 @@ describe("the page the service worker keeps for anyone", () => {
     expect(accountless("http://localhost/app")).toBeNull();
     // Whatever a browser sent under the same name goes.
     expect(accountless("http://localhost/app", { [ACCOUNTLESS]: "1" })).toBeNull();
+  });
+});
+
+describe("the build a page says it is of", () => {
+  test("goes with every page, for the service worker to keep with a shell", () => {
+    for (const url of ["http://localhost/app", "http://localhost/quick?window=1"]) {
+      expect(proxy(new NextRequest(url)).headers.get(BUILD_HEADER), url).toBe(PAGE_BUILD);
+    }
   });
 });
 

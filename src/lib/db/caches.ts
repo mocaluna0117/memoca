@@ -7,6 +7,13 @@ export const SHELL_CACHE = "memoca-shell";
 export const PAGES_CACHE = "memoca-pages";
 
 /**
+ * The service worker's scripts and styles of the version before its own, for
+ * a page of that version still open (see `src/app/sw.ts`): the app's own
+ * files, the same for anyone.
+ */
+export const PREVIOUS_BUILD_CACHE = "memoca-previous-build";
+
+/**
  * The service worker's caches that can hold something of an account's own.
  * Every page it keeps carries the Convex token the root layout gives it, and
  * with it the account's name and email; a quick note's page, what was shared

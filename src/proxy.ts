@@ -1,6 +1,8 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { ACCOUNTLESS, ACCOUNTLESS_PAGES, ASKED_FOR } from "@/lib/auth/next";
+import { PAGE_BUILD } from "@/lib/build";
 import { NONCE_HEADER, contentSecurityPolicy, newNonce } from "@/lib/csp";
+import { BUILD_HEADER } from "@/lib/pwa/shells";
 
 /**
  * Serves every page with its Content-Security-Policy (lib/csp.ts), handing
@@ -12,6 +14,10 @@ import { NONCE_HEADER, contentSecurityPolicy, newNonce } from "@/lib/csp";
  * and marks a page the service worker keeps for anyone (/offline), drawn
  * without the account's token. Whatever a browser sent under the same names
  * is replaced.
+ *
+ * And it says which build made the page, which the service worker keeps with
+ * it: a page it keeps is opened from there at once only by the same build
+ * (lib/pwa/shells.ts opensKeptFirst).
  */
 export function proxy(request: NextRequest) {
   const headers = new Headers(request.headers);
@@ -33,6 +39,7 @@ export function proxy(request: NextRequest) {
   headers.set("Content-Security-Policy", policy);
   const response = NextResponse.next({ request: { headers } });
   response.headers.set("Content-Security-Policy", policy);
+  response.headers.set(BUILD_HEADER, PAGE_BUILD);
   return response;
 }
 

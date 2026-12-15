@@ -5,6 +5,7 @@ import { Guide } from "@/components/onboarding/guide";
 import { StyleSync } from "@/components/providers/style-sync";
 import { SyncProvider } from "@/components/providers/sync-provider";
 import { AccountGate } from "@/components/shell/gate";
+import { SessionCheck } from "@/components/shell/session-check";
 import { ASKED_FOR, HOME, safeNext, signInReturningTo } from "@/lib/auth/next";
 import { getToken, isAuthenticated } from "@/lib/auth/server";
 import { tokenSubject } from "@/lib/auth/subject";
@@ -22,9 +23,12 @@ export default async function WorkspaceLayout({ children }: { children: ReactNod
     const asked = (await headers()).get(ASKED_FOR) ?? undefined;
     redirect(signInReturningTo(safeNext(asked) ?? HOME));
   }
+  // Who is signed in, for the device's data to be shown only to its owner.
+  const signedInAs = tokenSubject(await getToken());
   return (
-    // Who is signed in, for the device's data to be shown only to its owner.
-    <SyncProvider signedInAs={tokenSubject(await getToken())}>
+    <SyncProvider signedInAs={signedInAs}>
+      {/* The same settled again by the page, which may have been kept (sw.ts). */}
+      <SessionCheck signedInAs={signedInAs} />
       <AccountGate>
         {children}
         <Guide />

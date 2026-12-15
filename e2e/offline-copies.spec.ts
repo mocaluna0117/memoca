@@ -1,5 +1,15 @@
-import { expect, type Page, test } from "@playwright/test";
-import { expectQuickText, offlineReady, openApp, quickField, signUp } from "./helpers";
+import { type BrowserContext, expect, type Page, test } from "@playwright/test";
+import { BUILD_HEADER } from "../src/lib/pwa/shells";
+import {
+  acceptShare,
+  createNote,
+  expectQuickText,
+  offlineReady,
+  openApp,
+  quickField,
+  signUp,
+  waitForSynced,
+} from "./helpers";
 
 /** The service worker's one copy each of /app and /quick. */
 const SHELL = "memoca-shell";
@@ -89,21 +99,39 @@ async function holding(page: Page, text: string): Promise<string[]> {
   }, text);
 }
 
-/** Puts stand-ins, saying `text`, where the shells are kept. */
-async function standInShells(page: Page, text: string): Promise<void> {
+/** Puts stand-ins, saying `text`, where the shells are kept: of `build`, if given. */
+async function standInShells(page: Page, text: string, build?: string): Promise<void> {
   await page.evaluate(
-    async ([name, marker]) => {
+    async ([name, marker, header, of]) => {
       const cache = await caches.open(name);
       for (const address of ["/app", "/quick"]) {
         await cache.put(
           address,
           new Response(`<!DOCTYPE html><title>${marker}</title>`, {
-            headers: { "Content-Type": "text/html" },
+            headers: { "Content-Type": "text/html", ...(of ? { [header]: of } : {}) },
           }),
         );
       }
     },
-    [SHELL, text],
+    [SHELL, text, BUILD_HEADER, build ?? ""],
+  );
+}
+
+/** The build the server and its worker are of (/api/build). */
+async function currentBuild(page: Page): Promise<string> {
+  return page.evaluate(async () => ((await (await fetch("/api/build")).json()) as { build: string }).build);
+}
+
+/** What the kept copy of `address` says of itself: its build and when the server sent it. */
+async function keptFacts(page: Page, address: string) {
+  return page.evaluate(
+    async ([name, key, header]) => {
+      const response = await (await caches.open(name)).match(key);
+      return response
+        ? { build: response.headers.get(header), date: response.headers.get("Date") }
+        : null;
+    },
+    [SHELL, address, BUILD_HEADER],
   );
 }
 
@@ -166,13 +194,14 @@ test.describe("what the device keeps for offline use", () => {
     // Within the app, not a page load: kept only because the app asks for it.
     const bar = page.getByRole("navigation").filter({ visible: true }).last();
     await bar.getByRole("link", { name: "即席メモ" }).click();
-    await expect(page.getByLabel("即席メモ")).toBeVisible();
+    await expect(quickField(page)).toBeVisible();
     await expect.poll(async () => (await kept(page, SHELL, "/quick"))?.status).toBe(200);
 
     // Android's share sheet with no network: the quick note loaded with the text.
     await context.setOffline(true);
     const text = "圏外で共有した文章";
     await page.goto(`/quick?${new URLSearchParams({ text })}`);
+    await acceptShare(page);
     await expectQuickText(quickField(page), text);
   });
 
@@ -184,6 +213,7 @@ test.describe("what the device keeps for offline use", () => {
     const secret = unique();
     const text = `あとで読む ${secret}`;
     await page.goto(`/quick?${new URLSearchParams({ text })}`);
+    await acceptShare(page);
     await expectQuickText(quickField(page), text);
     // Whatever the worker would have kept of the load, it has by now.
     await page.waitForTimeout(1_000);
@@ -240,13 +270,9 @@ test.describe("what the device keeps for offline use", () => {
     expect(await kept(page, SHELL, "/quick")).toEqual({ status: 200, title: "即席メモ · Memoca" });
   });
 
-  test("opened signed out, a page is not kept as the way to sign in, nor does it replace a shell", async ({
-    page,
-  }) => {
+  test("opened signed out, a page is not kept as the way to sign in", async ({ page }) => {
     await page.goto("/");
     await workerInCharge(page);
-    // What was kept while signed in: stand-ins, as signing in is not the point.
-    await standInShells(page, "kept while signed in");
 
     for (const address of ["/app", "/quick", "/app/settings"]) {
       await page.goto(address);
@@ -256,10 +282,21 @@ test.describe("what the device keeps for offline use", () => {
     await askToKeep(page, ["/app", "/quick", "/app/settings"]);
     await page.waitForTimeout(1_000);
 
-    for (const address of ["/app", "/quick"]) {
-      expect((await kept(page, SHELL, address))?.title, address).toBe("kept while signed in");
-    }
     expect((await keptPages(page)).filter(({ signIn }) => signIn)).toEqual([]);
+  });
+
+  test("nor does it replace a shell, when one of this version's opened first", async ({ page }) => {
+    await page.goto("/");
+    await workerInCharge(page);
+    const build = await currentBuild(page);
+    await standInShells(page, "kept while signed in", build);
+
+    // Opened from the stand-in, which has no app in it to send anyone to
+    // sign in: the server's answer, a redirect, is all there is to keep.
+    await page.goto("/app");
+    await expect(page).toHaveTitle("kept while signed in");
+    await page.waitForTimeout(1_000);
+    expect((await kept(page, SHELL, "/app"))?.title).toBe("kept while signed in");
   });
 
   test("nor is what was shared kept with the sign-in page it waits on", async ({ page }) => {
@@ -320,5 +357,165 @@ test.describe("what the device keeps for offline use", () => {
     await page.goto("/app");
     await expect(page).toHaveURL(/\/sign-in\?/);
     expect(asked).toEqual(["preload"]);
+  });
+});
+
+/** Waits for the worker to keep `address` as this version's: sent by the server, which says its build. */
+async function keptAsThisVersion(page: Page, address: string): Promise<void> {
+  const build = await currentBuild(page);
+  await expect.poll(async () => (await keptFacts(page, address))?.build).toBe(build);
+}
+
+/** A signed-in account whose /app the worker keeps, as this version's. */
+async function keptForAnAccount(page: Page): Promise<void> {
+  await signUp(page);
+  await openApp(page);
+  await workerInCharge(page);
+  // Loaded with the worker in charge: kept.
+  await openApp(page);
+  await keptAsThisVersion(page, "/app");
+}
+
+/** From the next page on, remembers whether the page ever said `text`, in its words or its labels. */
+async function watchFor(context: BrowserContext, text: string): Promise<void> {
+  await context.addInitScript((needle) => {
+    const here = window as unknown as { sawIt?: boolean };
+    const look = () => {
+      if (
+        document.documentElement?.textContent?.includes(needle) ||
+        document.querySelector(`[aria-label*="${needle}"]`)
+      ) {
+        here.sawIt = true;
+      }
+    };
+    new MutationObserver(look).observe(document, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    });
+  }, text);
+}
+
+test.describe("opening from the copy kept", () => {
+  test("a shell of this version's opens from the copy kept, which the server's page then replaces", async ({
+    page,
+  }) => {
+    await keptForAnAccount(page);
+    const build = await currentBuild(page);
+    // The copy kept, told apart from the server's page: opened all the same,
+    // network or not, as it is of this version.
+    await standInShells(page, "the copy kept", build);
+    await page.goto("/app");
+    await expect(page).toHaveTitle("the copy kept");
+    // The server's page, asked for as well, kept in its place for the next load.
+    await expect.poll(async () => (await kept(page, SHELL, "/app"))?.title).toBe("メモ · Memoca");
+    await openApp(page);
+  });
+
+  test("one of another version's waits for the server, as every load did before", async ({
+    page,
+  }) => {
+    await keptForAnAccount(page);
+    // As an earlier version kept it, its files gone from this worker.
+    await standInShells(page, "an earlier version's", "an earlier build");
+    await openApp(page);
+    await expect(page).toHaveTitle("メモ · Memoca");
+    await expect.poll(async () => (await keptFacts(page, "/app"))?.build).toBe(await currentBuild(page));
+  });
+
+  test("opened with the token kept no longer good, it syncs, with no wait for sign-in shown", async ({
+    page,
+    context,
+  }) => {
+    await keptForAnAccount(page);
+    // The token the kept page carries, made one the server turns down, as
+    // it does one that ran out: its signature another.
+    const spoiled = await page.evaluate(async (name) => {
+      const cache = await caches.open(name);
+      const response = (await cache.match("/app"))!;
+      const html = await response.text();
+      let count = 0;
+      const changed = html.replace(
+        /(eyJ[\w-]+\.eyJ[\w-]+\.)([\w-]{16})/g,
+        (_whole, head: string, start: string) => {
+          count += 1;
+          return head + [...start].reverse().join("");
+        },
+      );
+      await cache.put("/app", new Response(changed, { headers: response.headers }));
+      return count;
+    }, SHELL);
+    expect(spoiled).toBeGreaterThan(0);
+
+    await watchFor(context, "ログインを確かめています");
+    await openApp(page);
+    await createNote(page, `開き直して ${unique()}`);
+    await waitForSynced(page);
+    expect(await page.evaluate(() => (window as { sawIt?: boolean }).sawIt ?? false)).toBe(false);
+  });
+
+  test("opened from the copy kept with the session ended, it goes to sign in, and back after", async ({
+    page,
+    context,
+  }) => {
+    await keptForAnAccount(page);
+    // The session ends, its cookie gone: not signed out of, which would
+    // let the shells go with the rest of the account's.
+    await context.clearCookies();
+
+    const response = await page.goto("/app?n=e2e");
+    // Opened from the copy kept, not sent to sign in by the server...
+    expect(new URL(response!.url()).pathname).toBe("/app");
+    // ...but by the page, on hearing from it that no one is signed in.
+    await expect(page).toHaveURL(/\/sign-in\?/);
+    expect(new URL(page.url()).searchParams.get("next")).toBe("/app?n=e2e");
+    // And the sign-in page lets the shells go, for whoever signs in next.
+    await expect.poll(() => kept(page, SHELL, "/app")).toBeNull();
+  });
+
+  test("anyone signing in lets go of the kept shells, the last account's", async ({ page }) => {
+    await keptForAnAccount(page);
+    await page.evaluate(() =>
+      fetch("/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "someone-else@memoca.test", password: "not theirs" }),
+      }),
+    );
+    await expect.poll(() => kept(page, SHELL, "/app")).toBeNull();
+  });
+
+  test("a page of the version before still loads its parts once the next has started", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await workerInCharge(page);
+    const address = `/_next/static/chunks/e2e-earlier-${unique()}.js`;
+    const body = "/* the version before's */";
+    // A part of the app only the version before had, where it left it.
+    await page.evaluate(
+      async ([path, text]) => {
+        const name = (await caches.keys()).find((each) => each.includes("precache"))!;
+        await (await caches.open(name)).put(
+          path,
+          new Response(text, { headers: { "Content-Type": "text/javascript" } }),
+        );
+      },
+      [address, body],
+    );
+
+    await newVersion(page, "after");
+    const served = await page.evaluate(async (path) => {
+      const response = await fetch(path);
+      return { status: response.status, text: await response.text() };
+    }, address);
+    expect(served).toEqual({ status: 200, text: body });
+    // No longer in the precache, which holds this version's files only.
+    const inPrecache = await page.evaluate(async (path) => {
+      const name = (await caches.keys()).find((each) => each.includes("precache"))!;
+      return (await (await caches.open(name)).match(path)) !== undefined;
+    }, address);
+    expect(inPrecache).toBe(false);
   });
 });
