@@ -21,7 +21,7 @@ import {
 } from "@/lib/quick/merge";
 import { contentOf } from "@/lib/quick/closed";
 import { ownPurges } from "@/lib/quick/rescue-stash";
-import { makeTabNote, writeSaved } from "@/lib/quick/tabs";
+import { makeTabNote, writeSaved, writeTabTitle } from "@/lib/quick/tabs";
 import { TODO_TAB_ID } from "@/lib/quick/todo-id";
 import { refFor } from "@/lib/media/ref";
 import { acquireDoc, flushDoc, releaseDoc, withDetachedDoc } from "@/lib/sync/docs";
@@ -386,6 +386,38 @@ describe("quick note tabs put together", () => {
     later();
     await mergeTabs(ME, into, [other]);
     expect(await blocks(into)).toEqual(["メモ", ""]);
+  });
+
+  test("a tab's title goes in as the first line of what it adds, a title alone too; the one written into keeps its own", async () => {
+    const into = (await loadTabs(ME)).active;
+    await tab(["買うもの"], [], into);
+    await writeTabTitle(into, "買い物");
+    const titled = await tab(["牛乳"]);
+    await writeTabTitle(titled, "週末");
+    const named = await tab([]);
+    await writeTabTitle(named, "あとで調べる");
+    later();
+    const result = await mergeTabs(ME, into, [titled, named]);
+    expect(result.kind).toBe("merged");
+    expect(await blocks(into)).toEqual(["買うもの", "", "週末", "牛乳", "", "あとで調べる", ""]);
+    expect((await db().notes.get(into))?.title).toBe("買い物");
+    expect(await trashed(titled)).toBe(true);
+    expect(await trashed(named)).toBe(true);
+  });
+
+  test("a tab given another title after it was copied is left open, its title its own", async () => {
+    const into = (await loadTabs(ME)).active;
+    await tab(["買うもの"], [], into);
+    const first = await tab(["牛乳"]);
+    await writeTabTitle(first, "週末");
+    later();
+    h.meanwhile = async () => {
+      await writeTabTitle(first, "来週末");
+    };
+    const result = await mergeTabs(ME, into, [first]);
+    if (result.kind !== "merged") throw new Error(result.kind);
+    expect(result.kept).toEqual([first]);
+    expect(await trashed(first)).toBe(false);
   });
 
   test("an empty tab chosen is closed, adding nothing", async () => {

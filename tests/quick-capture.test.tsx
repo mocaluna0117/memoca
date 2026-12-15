@@ -51,6 +51,7 @@ const h = vi.hoisted(() => ({
   move: vi.fn(),
   trash: vi.fn(),
   makeTab: vi.fn(),
+  rename: vi.fn(),
   /** Where syncing stands, as the tabs are told. */
   synced: { lastSyncAt: 1 as number | null, catchingUp: false },
   /** The tab whose note the quick note last waited for. */
@@ -75,7 +76,12 @@ vi.mock("@/components/providers/sync-provider", () => ({
   useSyncStatusStore: () => ({ get: () => h.synced }),
   useSyncEngine: () => () => null,
 }));
-vi.mock("@/lib/sync/mutations", () => ({ createNote: h.createNote, moveNote: h.move, setNoteTrashed: h.trash }));
+vi.mock("@/lib/sync/mutations", () => ({
+  createNote: h.createNote,
+  moveNote: h.move,
+  setNoteTrashed: h.trash,
+  renameNote: h.rename,
+}));
 vi.mock("@/lib/quick/tabs", async (original) => {
   const tabs = await original<typeof import("@/lib/quick/tabs")>();
   return {
@@ -401,6 +407,10 @@ beforeEach(async () => {
   }));
   h.stage.mockReset().mockResolvedValue("memoca://att-1");
   h.move.mockReset().mockResolvedValue(undefined);
+  // A note's title, as renameNote writes it (a tab's, as typed; a note's, numbered as need be).
+  h.rename.mockReset().mockImplementation(async (noteId: string, title: string) => {
+    await db().notes.update(noteId, { title });
+  });
   await db().folders.bulkPut([
     { folderId: "inbox-1", parentId: null, name: "Inbox", system: "inbox", locked: false, deletedAt: null, purged: false, sortKey: "a" },
     { folderId: "work", parentId: null, name: "仕事", system: null, locked: false, deletedAt: null, purged: false, sortKey: "b" },
@@ -1755,3 +1765,108 @@ describe("the quick note's Todo tab", () => {
   });
 });
 
+
+describe("the quick note's title", () => {
+  const titleField = () => host.querySelector<HTMLInputElement>('input[aria-label="即席メモのタイトル"]')!;
+  const tabs = () =>
+    Array.from(host.querySelectorAll('[role="tab"]')).map((tab) => tab.textContent);
+  /** The tab shown's note. */
+  const shownTab = async () => (await loadTabs(ME)).active;
+  async function name(value: string) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      titleField().focus();
+      setter.call(titleField(), value);
+      titleField().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(TAB_NAME_DELAY_MS);
+    });
+  }
+
+  test("is above what is written, and names the note saved; its tab is called by it", async () => {
+    await render();
+    expect(titleField().value).toBe("");
+    await name("週末の買い物");
+    await type("牛乳\n卵");
+    expect(tabs()).toEqual(["週末の買い物"]);
+    await key({ key: "Enter", ctrlKey: true });
+    expect(h.createNote).toHaveBeenCalledWith({ folderId: "inbox-1", title: "週末の買い物", kind: "quick" });
+    expect(bodyOf("note-1")).toEqual(["牛乳", "卵"]);
+    expect((await draftOf(ME))?.saved?.title).toBe("週末の買い物");
+  });
+
+  test("alone, is something to save", async () => {
+    await render();
+    await name("あとで書く");
+    expect(button("保存").disabled).toBe(false);
+    await key({ key: "Enter", metaKey: true }, titleField());
+    expect(h.createNote).toHaveBeenCalledWith({ folderId: "inbox-1", title: "あとで書く", kind: "quick" });
+  });
+
+  test("changed and saved again, renames the note; left as it was, a name given to the note since is kept", async () => {
+    await render();
+    await name("会議");
+    await type("議題");
+    await key({ key: "Enter", ctrlKey: true });
+    expect(button("保存").disabled).toBe(true);
+    await name("定例会議");
+    expect(button("保存").disabled).toBe(false);
+    await key({ key: "Enter", ctrlKey: true });
+    expect(h.createNote).toHaveBeenCalledOnce();
+    expect(h.rename).toHaveBeenCalledWith("note-1", "定例会議");
+
+    h.rename.mockClear();
+    await type("議題\n決まったこと");
+    await key({ key: "Enter", ctrlKey: true });
+    expect(h.rename).not.toHaveBeenCalledWith("note-1", expect.anything());
+    expect(bodyOf("note-1")).toEqual(["議題", "決まったこと"]);
+  });
+
+  test("is kept in the tab's note as typed, and one given on another device is taken in", async () => {
+    await render();
+    const tab = await shownTab();
+    await name("下書きの名前");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    await settle();
+    expect(h.rename).toHaveBeenCalledWith(tab, "下書きの名前", { settle: false });
+
+    // Typed elsewhere, while the field here is not being typed in.
+    await act(async () => titleField().blur());
+    await act(async () => {
+      await db().notes.update(tab, { title: "ほかの端末で付けた名前" });
+    });
+    await settle();
+    expect(titleField().value).toBe("ほかの端末で付けた名前");
+    expect(tabs()).toEqual(["ほかの端末で付けた名前"]);
+  });
+
+  test("Enter goes on to what is written; an input method's Enter is its own", async () => {
+    await render();
+    await name("見出し");
+    await key({ key: "Enter", isComposing: true }, titleField());
+    expect(document.activeElement).toBe(titleField());
+    await key({ key: "Enter", keyCode: 229 }, titleField());
+    expect(document.activeElement).toBe(titleField());
+    await key({ key: "Enter" }, titleField());
+    expect(document.activeElement).toBe(field());
+    expect(h.createNote).not.toHaveBeenCalled();
+  });
+
+  test("a tab with only a title in it is asked about before it is closed", async () => {
+    await render();
+    await type("一つ目");
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="新しいタブ"]')!.click();
+    });
+    await settle();
+    await name("名前だけ");
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="名前だけ のタブを閉じる"]')!.click();
+    });
+    await settle();
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("「名前だけ」には、保存していない内容があります");
+  });
+});

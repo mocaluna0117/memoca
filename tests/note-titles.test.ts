@@ -12,6 +12,8 @@ import {
   settleNoteTitle,
   typingTitle,
 } from "@/lib/sync/mutations";
+import { newTabId } from "@/lib/quick/draft";
+import { writeTabTitle } from "@/lib/quick/tabs";
 
 describe("a name of its own", () => {
   test("blanks, width and case make no difference", () => {
@@ -111,5 +113,22 @@ describe("notes of a folder, as they are named, moved and made", () => {
     typingTitle(null);
     await settleAllNoteTitles();
     expect(await titleOf(third)).toBe("会議 (3)");
+  });
+  test("the quick note's tabs, at the top level and listed nowhere, are held to none of it", async () => {
+    // Two tabs titled alike, and a note of the top level so called.
+    const tab = await createNote({ folderId: null, topLevel: true, title: "", kind: "quick", noteId: newTabId() });
+    const another = await createNote({ folderId: null, topLevel: true, title: "", kind: "quick", noteId: newTabId() });
+    await writeTabTitle(tab, "会議");
+    await writeTabTitle(another, "会議");
+    const listed = await createNote({ folderId: null, topLevel: true, title: "会議" });
+    await settleAllNoteTitles();
+    expect(await titleOf(tab)).toBe("会議");
+    expect(await titleOf(another)).toBe("会議");
+    expect(await titleOf(listed)).toBe("会議");
+    // Saved, a tab's title is its note's, numbered in its folder as any is.
+    const saved = await createNote({ folderId: folder, title: "会議", kind: "quick" });
+    const again = await createNote({ folderId: folder, title: "会議", kind: "quick" });
+    expect(await titleOf(saved)).toBe("会議");
+    expect(await titleOf(again)).toBe("会議 (2)");
   });
 });

@@ -10,6 +10,7 @@ import {
   appendQuickBody,
   imageCount,
   imagesInPlace,
+  prependParagraphs,
   removeBlocks,
 } from "@/lib/quick/body";
 import { type TabContent, contentOf } from "@/lib/quick/closed";
@@ -241,6 +242,9 @@ function copiedWhole(from: Y.Doc, copy: Y.Doc): boolean {
  */
 const stateOf = (tabId: string) => withStoredDoc(tabId, (doc) => Y.snapshot(doc)).catch(() => null);
 
+/** A tab's title, as its note has it now. */
+const titleOf = async (tabId: string) => (await db().notes.get(tabId))?.title ?? "";
+
 const same = (a: Y.Snapshot | null, b: Y.Snapshot | null) =>
   a !== null && b !== null && Y.equalSnapshots(a, b);
 
@@ -369,8 +373,11 @@ export async function mergeTabs(
     state: Y.Snapshot;
     through: number;
     content: TabContent;
+    title: string;
   }[] = [];
   for (const id of chosen) {
+    // Its title, which goes with the tab: put in as the first line of what it adds.
+    const title = await titleOf(id);
     const read = await withStoredDoc(id, (doc) => {
       const copy = copyOf(doc);
       if (!copiedWhole(doc, copy)) return null;
@@ -385,12 +392,14 @@ export async function mergeTabs(
     if (!read) return { kind: "refused", tabId: id, why: "unreadable" };
     const files = read.inPlace ? await filesUp(read.files) : "uploading";
     if (files) return { kind: "refused", tabId: id, why: files };
+    if (title.trim() !== "") prependParagraphs(read.copy, [title.trim()]);
     copies.push({
       id,
       through: throughs.get(id)!,
       copy: read.copy,
       state: read.state,
       content: read.content,
+      title,
     });
   }
   if (!(await holdsOwn(into)) && copies.every(({ copy }) => wordsOf(copy) === "")) {
@@ -449,9 +458,9 @@ export async function mergeTabs(
   const asked: Record<string, OwnPurge> = {};
   /** Each tab closed to be deleted, as it was once closed: written in since, it is not. */
   const closedAs = new Map<string, Y.Snapshot | null>();
-  for (const { id, state, through, content } of copies) {
-    // Changed since it was copied: left open, all of it still its own.
-    if (!same(state, await stateOf(id))) {
+  for (const { id, state, through, content, title } of copies) {
+    // Changed since it was copied (its title too): left open, all of it still its own.
+    if (!same(state, await stateOf(id)) || (await titleOf(id)) !== title) {
       kept.push(id);
       continue;
     }

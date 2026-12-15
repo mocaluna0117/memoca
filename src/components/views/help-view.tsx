@@ -246,6 +246,9 @@ export default function HelpView() {
           <ol className="list-decimal space-y-1 pl-5">
             <li>思いついたことを書きます。書きかけでも、閉じれば下書きとして残ります。</li>
             <li>
+              いちばん上の「タイトル」には、メモの名前を書けます（なくてもかまいません。ないときは、最初の行がメモの名前の代わりになります）。<Kbd>Enter</Kbd> で本文へ移ります。
+            </li>
+            <li>
               <strong>「保存」</strong>（または <Kbd>{mod}Enter</Kbd>）で、選んだフォルダ（はじめは Inbox）にメモとして保存します。
             </li>
             <li>

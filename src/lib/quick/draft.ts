@@ -22,6 +22,10 @@ const plain = (text: string) =>
     .filter((line) => line.trim() !== "")
     .join("\n");
 
+/** Whether a tab's note has anything written in it, as its row says: a line of text, or a title. */
+export const writtenIn = (note: { preview: string | null; title: string | null }) =>
+  (note.preview ?? "").trim() !== "" || (note.title ?? "").trim() !== "";
+
 /**
  * What was being written in one of the quick note's tabs, kept on this device
  * until it is saved, with the account it was written in: another account
@@ -60,6 +64,13 @@ export type SavedAs = {
   folderId?: string | null;
   /** Its images, by their keys. */
   images: string[];
+  /**
+   * Its title, as typed in the tab then (trimmed), not as the note was
+   * named (numbered, if its folder had one so called): saved again with
+   * another, the note is renamed; with the same, a name given to the note
+   * since is kept. Missing on what was saved before a tab had a title.
+   */
+  title?: string;
 };
 
 /** An image added to the quick note, as it will be stored. */
@@ -84,9 +95,12 @@ export function unsaved(tab: {
   /** What its body says (lib/quick/body quickKey): a list made of a line is a change its text does not show. */
   key?: string;
   images: readonly { key: string }[];
+  /** Its title, as typed in the tab. */
+  title?: string;
   saved?: SavedAs | null;
 }): boolean {
-  if (tab.text.trim() === "" && tab.images.length === 0) return false;
+  const title = tab.title?.trim() ?? "";
+  if (tab.text.trim() === "" && tab.images.length === 0 && title === "") return false;
   const { saved } = tab;
   if (!saved) return true;
   const same =
@@ -95,6 +109,7 @@ export function unsaved(tab: {
       : plain(saved.text) === plain(tab.text);
   return (
     !same ||
+    (saved.title ?? "") !== title ||
     saved.images.length !== tab.images.length ||
     tab.images.some((image, index) => saved.images[index] !== image.key)
   );
@@ -367,7 +382,7 @@ export async function shownIsHidden(tabs: QuickTabs, text: string): Promise<bool
   const others = await db()
     .notes.where("noteId")
     .startsWith(QUICK_TAB_PREFIX)
-    .filter((note) => note.noteId !== tabs.fresh && !note.purged && note.deletedAt === null && (note.preview ?? "").trim() !== "")
+    .filter((note) => note.noteId !== tabs.fresh && !note.purged && note.deletedAt === null && writtenIn(note))
     .count();
   return others > 0;
 }
@@ -465,7 +480,7 @@ async function emptyFreshTab(userKey: string): Promise<string | null> {
   const id = kept?.userKey === userKey ? kept.fresh : undefined;
   if (!id) return null;
   const note = await db().notes.get(id);
-  if (note && (note.preview ?? "").trim() !== "") return null;
+  if (note && writtenIn(note)) return null;
   const files = await db()
     .attachments.where("noteId")
     .equals(id)
@@ -583,7 +598,7 @@ export async function rememberUnsaved(userKey: string, tabId: string, held: bool
 }
 
 /** What a tab shows of itself, in the tabs: its text (its first line), its images, whether it holds what is not saved. */
-export type TabFace = { text: string; images: number; unsaved: boolean };
+export type TabFace = { text: string; images: number; unsaved: boolean; title: string };
 
 /**
  * This account's tabs, as they change (in any window, on any device): the
@@ -617,19 +632,26 @@ export function useQuickTabs(
     const faces = new Map<string, TabFace>();
     for (const note of open) {
       const text = note.preview ?? "";
+      const title = note.title?.trim() ?? "";
       const count = images.get(note.noteId) ?? 0;
-      if (!own.has(note.noteId) && text.trim() === "" && count === 0) continue;
-      faces.set(note.noteId, { text, images: count, unsaved: seen[note.noteId] ?? (text.trim() !== "" || count > 0) });
+      if (!own.has(note.noteId) && !writtenIn(note) && count === 0) continue;
+      faces.set(note.noteId, {
+        text,
+        title,
+        images: count,
+        unsaved: seen[note.noteId] ?? (writtenIn(note) || count > 0),
+      });
     }
     // Closed on another device: to be taken out of this one's (Tabbed).
     const gone = goneTabs(kept.ids, notes, Date.now(), await purgedTabs());
     // Opened here a moment ago, its note not made yet: shown, empty.
     for (const id of kept.ids) {
-      if (isQuickTab(id) && !known.has(id) && !gone.includes(id)) faces.set(id, { text: "", images: 0, unsaved: false });
+      if (isQuickTab(id) && !known.has(id) && !gone.includes(id))
+        faces.set(id, { text: "", title: "", images: 0, unsaved: false });
     }
     // The empty one made for this device, out of sight while the account
     // has tabs of its own: the newest of those shown in its place.
-    const holds = (face: TabFace) => face.text.trim() !== "" || face.images > 0;
+    const holds = (face: TabFace) => face.text.trim() !== "" || face.title !== "" || face.images > 0;
     const made = kept.fresh ? faces.get(kept.fresh) : undefined;
     const hidden =
       made !== undefined && !holds(made) && [...faces].some(([id, face]) => id !== kept.fresh && holds(face));

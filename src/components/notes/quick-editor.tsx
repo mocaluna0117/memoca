@@ -55,8 +55,8 @@ import { t } from "@/lib/i18n/ja";
 
 /** What the quick note does with its editor. */
 export type QuickEditorHandle = {
-  /** Into the editor: the caret where it was, or (`toEnd`) after what is written. */
-  focus: (toEnd?: boolean) => void;
+  /** Into the editor: the caret where it was, after what is written (`true`), or before it ("start"). */
+  focus: (at?: boolean | "start") => void;
   /** Whether the caret is in it. */
   focused: () => boolean;
   /**
@@ -249,12 +249,12 @@ export const QuickEditor = memo(function QuickEditor({
   useImperativeHandle(
     handle,
     () => ({
-      focus: (toEnd = false) => {
-        if (toEnd) {
-          const last = editor.document.at(-1);
-          if (last) {
+      focus: (at = false) => {
+        if (at) {
+          const block = at === "start" ? editor.document[0] : editor.document.at(-1);
+          if (block) {
             try {
-              editor.setTextCursorPosition(last, "end");
+              editor.setTextCursorPosition(block, at === "start" ? "start" : "end");
             } catch {
               // A block with no line of text (a table): left where it is.
             }

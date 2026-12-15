@@ -97,6 +97,8 @@ export const ja = {
   },
   quick: {
     field: "即席メモ",
+    titleLabel: "即席メモのタイトル",
+    titlePlaceholder: "タイトル（なくてもかまいません）",
     placeholder: "思いついたことをそのまま書いてください。「- 」で箇条書き、「/」でほかの記法も使えます。",
     folder: (name: string) => `保存先: ${name}`,
     // Not 保存先: a button named for 保存 would be taken for the save button.

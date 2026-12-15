@@ -3,8 +3,12 @@
  * given a name another there has already is numbered, 会議 (2), 会議 (3), as
  * Finder and Explorer number a copy. Notes with no title (whose first line
  * stands in for one) are not named, and locked ones' names cannot be read:
- * neither is held to this.
+ * neither is held to this. Nor are the quick note's tabs and its Todo
+ * (lib/quick/todo-id isHiddenNote), listed nowhere: a tab's title is what
+ * its note will be called once saved, and two tabs may well have the same.
  */
+
+import { isHiddenNote } from "@/lib/quick/todo-id";
 
 /** A name as it is compared: blanks round it, width and case making no difference. */
 export function titleKey(title: string): string {
@@ -38,9 +42,13 @@ export type Named = {
   purged: boolean;
 };
 
-/** Whether a note has a name held to this: one readable, not empty, not trashed. */
+/** Whether a note has a name held to this: one readable, listed, not empty, not trashed. */
 export const isNamed = (note: Named): note is Named & { title: string } =>
-  !note.locked && !note.purged && note.deletedAt === null && (note.title?.trim() ?? "") !== "";
+  !note.locked &&
+  !note.purged &&
+  note.deletedAt === null &&
+  !isHiddenNote(note.noteId) &&
+  (note.title?.trim() ?? "") !== "";
 
 /**
  * The renames that leave no two of a folder's notes with one name: the one

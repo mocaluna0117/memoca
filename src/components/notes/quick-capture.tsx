@@ -11,6 +11,7 @@ import {
   ListPlus,
   X,
 } from "lucide-react";
+import { liveQuery } from "dexie";
 import { uuidv7 } from "uuidv7";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useConvex } from "convex/react";
@@ -83,7 +84,14 @@ import { quickLimit } from "@/lib/quick/limits";
 import { mergeTabs } from "@/lib/quick/merge";
 import { keepMarkWith } from "@/lib/quick/closed";
 import { holdTab } from "@/lib/quick/rescue-stash";
-import { makeTabNote, onSavedChange, readSaved, waitForTabs, writeSaved } from "@/lib/quick/tabs";
+import {
+  makeTabNote,
+  onSavedChange,
+  readSaved,
+  waitForTabs,
+  writeSaved,
+  writeTabTitle,
+} from "@/lib/quick/tabs";
 import { LockedTabQuestion, useTabQuestion } from "@/components/notes/locked-tab-question";
 import { rememberWrittenHere } from "@/lib/quick/written-here";
 import { wholeBody } from "@/lib/quick/todo";
@@ -112,7 +120,7 @@ import { SHELL_HIDDEN, SHELL_OPEN_TODO, closeQuickWindow, inShell, openNoteInApp
 import { guideDid } from "@/lib/guide";
 import { SHARED, holdsShared, joinShared, quickLines } from "@/lib/quick/text";
 import { acquireDoc, flushDoc, releaseDoc, warmDoc } from "@/lib/sync/docs";
-import { createNote, moveNote } from "@/lib/sync/mutations";
+import { createNote, moveNote, renameNote } from "@/lib/sync/mutations";
 import { bodyFragment, extractText } from "@/lib/sync/ydoc";
 import type { Folder } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -147,6 +155,10 @@ type CaptureHandle = {
  * tabs and the header again. The save button follows at once.
  */
 export const TAB_NAME_DELAY_MS = 150;
+/** How long typing a tab's title has to pause before it is written into the tab's note. */
+const TITLE_DELAY_MS = 300;
+/** The most characters a tab's title takes: well within what the server takes of a note's (convex/lib/limits). */
+const TITLE_MAX = 200;
 
 /** The folder a quick note is saved into: its id (none, the top level), its name, and whether it is Inbox. */
 type QuickFolder = { id: string | null; name: string; inbox: boolean };
@@ -181,7 +193,8 @@ const composing = (event: { isComposing: boolean; keyCode: number }) =>
 /**
  * Write first, organise later.
  *
- * No title to invent: whatever is typed lands, as a normal note, in the folder
+ * A title, if one comes to mind, above what is written; none, and its first
+ * line stands in for one. Whatever is typed lands, as a normal note, in the folder
  * last chosen for it on this device (Inbox at first), so it can be moved,
  * locked or edited in the full editor afterwards. It is written as a note is,
  * lists, checks, toggles and headings and all. Android's share sheet and the
@@ -378,7 +391,13 @@ function Tabbed({
       return { id, text: t.quick.todo, images: 0, unsaved: false, todo: true };
     if (typed?.id === id) return typed;
     const face = live?.faces.get(id);
-    return { id, text: face?.text ?? "", images: face?.images ?? 0, unsaved: face?.unsaved ?? false };
+    return {
+      id,
+      text: face?.text ?? "",
+      title: face?.title ?? "",
+      images: face?.images ?? 0,
+      unsaved: face?.unsaved ?? false,
+    };
   });
   // Every tab closed (here, or on another device): a new, empty one. Not
   // while a draft of this device's own is still to be made a tab's note
@@ -589,8 +608,8 @@ function Tabbed({
           shared={share?.tab === active ? share.text : ""}
           initialStatus={notice}
           escapeEnabled={closing === null && !picking && !mergeOpen}
-          onText={(text, images, changed) => {
-            setTyped({ id: active, text, images, unsaved: changed });
+          onText={(text, images, changed, title) => {
+            setTyped({ id: active, text, title, images, unsaved: changed });
             // Written in here: this device's tab, not to go as it is emptied
             // (one of another device's, shown in place of this one's empty one).
             if (live && !live.own.includes(active)) void showTab(userKey, active).catch(() => undefined);
@@ -684,8 +703,8 @@ function Capture({
   initialStatus: Status;
   /** Esc puts the window away: not while a dialog over it is open. */
   escapeEnabled: boolean;
-  /** What it holds, as typed, and whether any of it is not saved. */
-  onText: (text: string, images: number, unsaved: boolean) => void;
+  /** What it holds, as typed, whether any of it is not saved, and its title. */
+  onText: (text: string, images: number, unsaved: boolean, title: string) => void;
   /** All of its lines moved into the Todo, and nothing else (no image) left: the items' ids. */
   onMovedAll: (ids: string[]) => void;
   /** The tabs, under the header. */
@@ -729,6 +748,20 @@ function Capture({
   // What the tab was last saved as (kept in its note, the same on every
   // device): saved again, that note is written over.
   const savedRef = useRef<SavedAs | null>(null);
+  // Its title, as typed here, on a line of its own above what is written:
+  // kept as the tab's note's title (lib/quick/tabs writeTabTitle), the same
+  // on every device, and given to the note it is saved as. None, and the
+  // first line stands in for one, as it always did.
+  const [title, setTitle] = useState("");
+  const titleRef = useRef("");
+  const titleField = useRef<HTMLInputElement>(null);
+  /** Typed and not written into the tab's note yet: written a moment after the typing pauses, or as the field is left. */
+  const titleWaiting = useRef(false);
+  const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** The title's writes under way: one given elsewhere is not taken over what is typed here meanwhile. */
+  const titleWrites = useRef(0);
+  /** Where the typing was last, the title or what is written: back there as the window comes out again. */
+  const lastField = useRef<"title" | "body">("body");
   /** The folder it is saved into, as it is when a save starts. */
   const folderRef = useRef(folder);
   useLayoutEffect(() => {
@@ -747,10 +780,11 @@ function Capture({
     const { text, key } = seen ?? textOf(body);
     const pictures = heldImages(body);
     const images = pictures.length;
+    const named = titleRef.current;
     const now = {
-      name: tabName({ text, images }),
+      name: tabName({ text, images, title: named }),
       images,
-      changed: unsaved({ text, key, images: pictures, saved: savedRef.current }),
+      changed: unsaved({ text, key, images: pictures, title: named, saved: savedRef.current }),
     };
     // Only as it changes: even the same value set draws it again, now and then.
     if (changedRef.current !== now.changed) {
@@ -762,13 +796,13 @@ function Capture({
       return now;
     }
     reported.current = now;
-    tell([text, images, now.changed], atOnce);
+    tell([text, images, now.changed, named], atOnce);
     return now;
   };
   /** What the tabs are still to be told, and when. */
   const telling = useRef<{
     timer: ReturnType<typeof setTimeout> | null;
-    told: [string, number, boolean] | null;
+    told: [string, number, boolean, string] | null;
   }>({ timer: null, told: null });
   const onTextRef = useRef(onText);
   useLayoutEffect(() => {
@@ -783,7 +817,7 @@ function Capture({
     if (told) onTextRef.current(...told);
   };
   /** Tells the tabs: at once, or (as it is typed) a moment later, the latest only. */
-  const tell = (told: [string, number, boolean], atOnce: boolean) => {
+  const tell = (told: [string, number, boolean, string], atOnce: boolean) => {
     telling.current.told = told;
     if (atOnce) return tellNow();
     telling.current.timer ??= setTimeout(tellNow, TAB_NAME_DELAY_MS);
@@ -815,6 +849,33 @@ function Capture({
   const inFlight = useRef<Promise<void> | null>(null);
   /** The note a save made and could not finish, for the next save to finish. */
   const unfinished = useRef<string | null>(null);
+  /** The title that note was made with: the next save renames it, if the tab's is another by then. */
+  const unfinishedTitle = useRef("");
+
+  /** The title as typed, written into the tab's note now (if it is still to be). */
+  const writeTitle = (): Promise<void> => {
+    if (titleTimer.current) clearTimeout(titleTimer.current);
+    titleTimer.current = null;
+    if (!titleWaiting.current) return Promise.resolve();
+    titleWaiting.current = false;
+    titleWrites.current += 1;
+    return writeTabTitle(noteId, titleRef.current)
+      .catch(() => undefined)
+      .finally(() => {
+        titleWrites.current -= 1;
+      });
+  };
+  /** The title typed: the tabs, the save button and what is said follow at once, the tab's note a moment later. */
+  const onTitle = (value: string) => {
+    titleRef.current = value;
+    setTitle(value);
+    titleWaiting.current = true;
+    if (titleTimer.current) clearTimeout(titleTimer.current);
+    titleTimer.current = setTimeout(() => void writeTitle(), TITLE_DELAY_MS);
+    // What was said goes once something is written, as it does for what is written below.
+    if (statusRef.current) say(null);
+    report(undefined, false);
+  };
 
   /**
    * Its images: those its body shows (each the note's own file, uploaded as
@@ -867,6 +928,8 @@ function Capture({
       if (row && (row.lastUpdateSeq > 0 || row.snapshotSeq > 0)) {
         await wholeBody(noteId, syncEngine, () => !current);
       }
+      // Its title, as the tab's note has it (typed here before, or on another device).
+      const named = (await db().notes.get(noteId))?.title ?? "";
       const body = await acquireDoc(noteId);
       if (!current) {
         void releaseDoc(noteId);
@@ -874,6 +937,8 @@ function Capture({
       }
       held = body;
       savedRef.current = readSaved(body);
+      titleRef.current = named;
+      setTitle(named);
       if (shared && !holdsShared(extractText(body), shared)) {
         prependParagraphs(body, [...quickLines(shared), ...(extractText(body) ? [""] : [])]);
       }
@@ -889,6 +954,8 @@ function Capture({
     return () => {
       current = false;
       mounted.current = false;
+      // The title typed last, written as the tab goes: not one closed unsaved.
+      if (!discarded.current) void writeTitle();
       if (!held) return;
       // An image still being made ready as the tab goes (another shown, the
       // page left) goes into its block once it is, the note let go of then.
@@ -909,6 +976,30 @@ function Capture({
       savedRef.current = readSaved(doc);
       report();
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc]);
+
+  /**
+   * The title the tab's note has, given on another device or in another
+   * window of this one, taken in: not while it is typed here, nor before
+   * what was typed here is written, which would take what is typed away.
+   */
+  const adoptTitle = (stored: string) => {
+    if (stored === titleRef.current) return;
+    if (titleWaiting.current || titleWrites.current > 0) return;
+    if (document.activeElement === titleField.current) return;
+    titleRef.current = stored;
+    setTitle(stored);
+    report();
+  };
+  useEffect(() => {
+    if (!doc) return;
+    const watching = liveQuery(() => db().notes.get(noteId)).subscribe({
+      next: (row) => adoptTitle(row?.title ?? ""),
+      error: () => undefined,
+    });
+    return () => watching.unsubscribe();
+    // Once for the tab's document, which is the tab's own.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc]);
 
@@ -971,13 +1062,18 @@ function Capture({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc]);
 
+  /** Back where the typing was last: the title, or what is written. */
+  const refocus = () => {
+    if (lastField.current === "title" && titleField.current) titleField.current.focus();
+    else editor.current?.focus();
+  };
   useEffect(() => {
     // Into the editor as it is shown: the editor's own (autoFocus).
     if (!doc || !windowed) return;
     // Shown again by the shell, or brought forward: ready to type into.
-    const refocus = () => editor.current?.focus();
-    window.addEventListener("focus", refocus);
-    return () => window.removeEventListener("focus", refocus);
+    const onFocus = () => refocus();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, [doc, windowed]);
 
   /**
@@ -1087,6 +1183,7 @@ function Capture({
     const hidden = async () => {
       await inFlight.current;
       await allReady(preparing.current);
+      await writeTitle();
       await flushDoc(noteId).catch(() => undefined);
       say(stillSaid(statusRef.current));
       // Out again by the time the server says (and maybe being typed in):
@@ -1095,6 +1192,8 @@ function Capture({
     };
     window.addEventListener(SHELL_HIDDEN, hidden);
     return () => window.removeEventListener(SHELL_HIDDEN, hidden);
+    // writeTitle reads only refs and the tab's id: the same for the tab's whole life.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [windowed, noteId]);
 
   useEffect(() => {
@@ -1132,16 +1231,20 @@ function Capture({
       const { text, key } = textOf(snapshot);
       // Its images: those it shows, where it shows them, each its file's reference.
       const pictures = imageUrls(snapshot).map((url) => ({ key: url }));
-      if (text.trim() === "" && pictures.length === 0) return;
+      // Its title as it is now; written into the tab's note too, for the other devices.
+      const named = titleRef.current.trim();
+      void writeTitle();
+      if (text.trim() === "" && pictures.length === 0 && named === "") return;
       // Saved already, as it is: nothing to write again.
-      if (!unsaved({ text, key, images: pictures, saved: savedRef.current })) return;
+      if (!unsaved({ text, key, images: pictures, title: named, saved: savedRef.current })) return;
       const target = folderRef.current;
       setSaving(true);
       say(null);
       try {
         // Into the note it was saved as before, while that is still there, as
-        // a text editor saves a document again; or a new one, with no title:
-        // its first line stands in for one where notes are listed.
+        // a text editor saves a document again; or a new one, with the tab's
+        // title (numbered, if its folder has a note so called), or none: its
+        // first line stands in for one where notes are listed.
         const before = savedRef.current ? await db().notes.get(savedRef.current.noteId) : undefined;
         // Not one locked since, with the vault closed: what was written
         // into it could only be kept encrypted, and was dropped, the tab
@@ -1149,16 +1252,24 @@ function Capture({
         const writable = before && (!before.locked || vault.isUnlocked);
         const again =
           before && writable && before.deletedAt === null && !before.purged ? before.noteId : null;
-        const saved =
-          unfinished.current ??
-          again ??
-          (await createNote({ folderId: target.id, title: "", kind: "quick" }));
+        let saved = unfinished.current ?? again;
+        if (saved === null) {
+          saved = await createNote({ folderId: target.id, title: named, kind: "quick" });
+          unfinishedTitle.current = named;
+        }
         unfinished.current = saved;
         // Saved again with another folder chosen since: there too. Not moved
         // back where it was saved, if it has been moved since.
         const chosenThen = savedRef.current?.folderId;
         if (saved === again && chosenThen !== undefined && chosenThen !== target.id) {
           await moveNote(saved, target.id);
+        }
+        // Saved again with another title typed since: renamed (numbered, if
+        // need be). With the same, a name the note was given since is kept.
+        const namedThen = saved === again ? (savedRef.current?.title ?? "") : unfinishedTitle.current;
+        if (named !== namedThen) {
+          await renameNote(saved, named);
+          unfinishedTitle.current = named;
         }
 
         // All of it goes straight into the note's document, so the full editor
@@ -1182,6 +1293,7 @@ function Capture({
           key,
           folderId: target.id,
           images: pictures.map((image) => image.key),
+          title: named,
         };
         savedRef.current = now;
         writeSaved(body, now);
@@ -1226,7 +1338,9 @@ function Capture({
       // Its lines go; an image (or a table) stays where it is, under a
       // line that goes too.
       const lines = taken.blocks.filter((block) => Array.isArray(block.content));
-      const stays = taken.keepsSomething;
+      const images = taken.keepsSomething;
+      // Nor is the tab closed with a title in it.
+      const stays = images || titleRef.current.trim() !== "";
       if (taken.all && !stays) {
         await flushDoc(noteId).catch(() => undefined);
         onMovedAll(ids);
@@ -1235,7 +1349,7 @@ function Capture({
       editor.current?.remove(lines.map((block) => block.id));
       const here = editor.current;
       toast(t.quick.movedToTodo(ids.length), {
-        description: stays ? t.quick.imagesStay : undefined,
+        description: images ? t.quick.imagesStay : undefined,
         action: {
           label: t.quick.undo,
           onClick: () => {
@@ -1302,6 +1416,7 @@ function Capture({
       const all = !unsaved({
         ...textOf(body),
         images: imageUrls(body).map((key) => ({ key })),
+        title: titleRef.current,
         saved: savedRef.current,
       });
       return all ? (savedRef.current?.noteId ?? null) : null;
@@ -1309,10 +1424,12 @@ function Capture({
     discard: () => {
       discarded.current = true;
     },
-    focus: () => editor.current?.focus(),
+    focus: () => refocus(),
     holds: () => {
       const body = docRef.current;
-      return body ? unsaved({ ...textOf(body), images: heldImages(body), saved: savedRef.current }) : false;
+      return body
+        ? unsaved({ ...textOf(body), images: heldImages(body), title: titleRef.current, saved: savedRef.current })
+        : false;
     },
     tellNow,
   }));
@@ -1489,6 +1606,10 @@ function Capture({
         // What is written scrolls here, not the page, which the page would
         // then chase. A tap below the last line goes to its end.
         className={cn("min-h-0 flex-1 overflow-y-auto", !windowed && "overscroll-contain")}
+        // Where the typing is: the window, out again, goes back there.
+        onFocus={(event) => {
+          lastField.current = event.target === titleField.current ? "title" : "body";
+        }}
         onMouseDown={(event) => {
           if (event.target !== event.currentTarget) return;
           event.preventDefault();
@@ -1501,6 +1622,35 @@ function Capture({
             : { paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 1rem)" }
         }
       >
+        {doc ? (
+          <input
+            ref={titleField}
+            value={title}
+            onChange={(event) => onTitle(event.target.value)}
+            onBlur={() => void writeTitle()}
+            onKeyDown={(event) => {
+              if (composing(event.nativeEvent)) return;
+              // Saved from here too, as from what is written.
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                onSave();
+                return;
+              }
+              // Down into what is written, at its start, as in a document.
+              if ((event.key === "Enter" && !event.shiftKey) || event.key === "ArrowDown") {
+                event.preventDefault();
+                editor.current?.focus("start");
+              }
+            }}
+            readOnly={question !== null}
+            maxLength={TITLE_MAX}
+            enterKeyHint="next"
+            autoComplete="off"
+            placeholder={t.quick.titlePlaceholder}
+            aria-label={t.quick.titleLabel}
+            className="block w-full bg-transparent px-4 pt-3 text-base font-semibold outline-none placeholder:font-normal placeholder:text-muted-foreground/70"
+          />
+        ) : null}
         {doc ? (
           <QuickEditor
             autoFocus

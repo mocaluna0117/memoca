@@ -223,6 +223,19 @@ describe("unsaved", () => {
     expect(unsaved({ text: "買い物\n牛乳", images: [{ key: "a" }], saved: saved() })).toBe(true);
     expect(unsaved({ text: "  ", images: [], saved: null })).toBe(false);
   });
+  test("a title is something to save, alone too; one typed since it was saved is a change", () => {
+    expect(unsaved({ text: "", images: [], title: "会議", saved: null })).toBe(true);
+    expect(unsaved({ text: "", images: [], title: "  ", saved: null })).toBe(false);
+    const was = { ...saved(), title: "会議" };
+    expect(unsaved({ text: "買い物\n牛乳", images: [], title: "会議 ", saved: was })).toBe(false);
+    expect(unsaved({ text: "買い物\n牛乳", images: [], title: "定例会議", saved: was })).toBe(true);
+    expect(unsaved({ text: "買い物\n牛乳", images: [], title: "", saved: was })).toBe(true);
+  });
+
+  test("saved before a tab had a title, it is still saved with none", () => {
+    expect(unsaved({ text: "買い物\n牛乳", images: [], title: "", saved: saved() })).toBe(false);
+    expect(unsaved({ text: "買い物\n牛乳", images: [], title: "買い物", saved: saved() })).toBe(true);
+  });
 });
 
 describe("keepDraft, told how to read what it holds", () => {

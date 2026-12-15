@@ -3,7 +3,7 @@
 import * as Y from "yjs";
 import type { SavedAs } from "@/lib/quick/draft";
 import { db } from "@/lib/db";
-import { createNote } from "@/lib/sync/mutations";
+import { createNote, renameNote } from "@/lib/sync/mutations";
 import type { StatusStore } from "@/lib/sync/status-store";
 
 /**
@@ -20,6 +20,15 @@ const SAVED = "quickSaved";
 /** Makes a tab's note: at the top level, with no title, a quick note's. */
 export async function makeTabNote(noteId: string): Promise<void> {
   await createNote({ folderId: null, topLevel: true, title: "", kind: "quick", noteId });
+}
+
+/**
+ * Writes a tab's title, as typed, into its note: what its tab is called,
+ * on every device, and what the note it is saved as will be. Never
+ * numbered: tabs are no folder's (lib/note-titles), and two may share one.
+ */
+export function writeTabTitle(noteId: string, title: string): Promise<void> {
+  return renameNote(noteId, title, { settle: false });
 }
 
 /** How long a tab with no note waits, on a device not caught up yet, for the account's tabs to come in. */

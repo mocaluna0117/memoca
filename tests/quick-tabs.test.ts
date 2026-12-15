@@ -18,6 +18,8 @@ import {
 import { db } from "@/lib/db";
 import { QUICK_LIMITS, setQuickLimit } from "@/lib/quick/limits";
 import { TODO_TAB_ID } from "@/lib/quick/todo-id";
+import { tabName } from "@/components/notes/quick-tabs";
+import { t } from "@/lib/i18n/ja";
 
 const ME = "user-me";
 
@@ -194,5 +196,25 @@ describe("the empty tab made for this device, shown", () => {
     expect(await shownIsHidden(mine, "")).toBe(true);
     // Something in it: in sight.
     expect(await shownIsHidden(mine, "下書き")).toBe(false);
+  });
+  test("is out of sight too while another has a title and nothing else", async () => {
+    const tabs = await loadTabs(ME);
+    const mine = { ...tabs, fresh: tabs.active };
+    await db().notes.add({
+      noteId: newTabId(),
+      title: "ほかの端末のタイトル",
+      preview: null,
+      deletedAt: null,
+      purged: false,
+    } as never);
+    expect(await shownIsHidden(mine, "")).toBe(true);
+  });
+});
+
+describe("a tab's name", () => {
+  test("is its title, before its first line", () => {
+    expect(tabName({ text: "買い物\n牛乳", images: 0, title: "週末" })).toBe("週末");
+    expect(tabName({ text: "買い物\n牛乳", images: 0, title: "  " })).toBe("買い物");
+    expect(tabName({ text: "", images: 2 })).toBe(t.quick.tabImages(2));
   });
 });

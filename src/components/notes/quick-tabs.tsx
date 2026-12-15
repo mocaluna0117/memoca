@@ -21,14 +21,18 @@ import { cn } from "@/lib/utils";
 export type QuickTab = {
   id: string;
   text: string;
+  /** Its title, as typed in it: what it is called, before its first line. */
+  title?: string;
   images: number;
   unsaved: boolean;
   /** The Todo's tab (lib/quick/todo): its own kind, always saved. */
   todo?: boolean;
 };
 
-/** A tab's name: its first line, or what it holds, or that it is new. */
-export function tabName(tab: Pick<QuickTab, "text" | "images">): string {
+/** A tab's name: its title, its first line, or what it holds, or that it is new. */
+export function tabName(tab: Pick<QuickTab, "text" | "images" | "title">): string {
+  const title = tab.title?.trim();
+  if (title) return title;
   const first = quickLines(tab.text)[0]?.trim();
   if (first) return first;
   return tab.images > 0 ? t.quick.tabImages(tab.images) : t.quick.newTab;
