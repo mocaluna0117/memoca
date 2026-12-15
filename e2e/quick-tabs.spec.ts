@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { expectQuickText, openApp, quickField, signUp, writeQuick } from "./helpers";
+import { acceptShare, expectQuickText, openApp, quickField, signUp, writeQuick } from "./helpers";
 
 const WINDOW = "popup,width=380,height=460";
 
@@ -58,6 +58,8 @@ test.describe("the quick note's tabs, in a window of its own", () => {
   }) => {
     test.slow();
     await signUp(page);
+    // The limit as set on this device (Settings), not the default, which may change.
+    await page.evaluate(() => localStorage.setItem("memoca:quick-max-tabs", "20"));
     await page.goto("/quick?window=1");
     await expect(field(page)).toBeVisible({ timeout: 25_000 });
     const tabs = page.getByRole("tab");
@@ -217,6 +219,7 @@ test.describe("the quick note's tabs, on a phone", () => {
     // Written before the share arrives.
     await page.waitForTimeout(800);
     await page.goto(`/quick?${new URLSearchParams({ text: "共有された文" })}`);
+    await acceptShare(page);
     await expectQuickText(field(page), "共有された文");
     await expect(tabs(page)).toHaveText(["書きかけ", "共有された文"]);
   });

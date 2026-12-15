@@ -248,6 +248,14 @@ export async function offlineReady(page: Page): Promise<void> {
 /** The quick note's editor, in a page or a window of its own. */
 export const quickField = (page: Page) => page.getByLabel("即席メモ", { exact: true });
 
+/**
+ * Says yes to what was sent into the quick note by its address (a share, a
+ * shortcut): asked first, as any site can send it (share-question.tsx).
+ */
+export async function acceptShare(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "クイックメモに追加" }).click();
+}
+
 /** What the quick note holds: a line for each of its blocks. */
 export function quickText(field: Locator): Promise<string> {
   return field.evaluate((element) =>

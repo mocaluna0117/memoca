@@ -173,7 +173,7 @@ test.describe("signing the desktop shell in", () => {
     // Pasted into the shell that asked, it signs its window in, to the quick note.
     await paste(shell.page, code);
     await expect(shell.page).toHaveURL(/\/quick\?window=1$/, { timeout: 20_000 });
-    await expect(shell.page.getByLabel("即席メモ")).toBeVisible();
+    await expect(shell.page.getByLabel("即席メモ", { exact: true })).toBeVisible();
 
     // Its own session: signing out in the browser leaves the shell signed in.
     await page.goto("/app/settings");
@@ -182,7 +182,7 @@ test.describe("signing the desktop shell in", () => {
     await page.goto("/app");
     await expect(page).toHaveURL(/\/sign-in/, { timeout: 20_000 });
     await shell.page.reload();
-    await expect(shell.page.getByLabel("即席メモ")).toBeVisible({ timeout: 20_000 });
+    await expect(shell.page.getByLabel("即席メモ", { exact: true })).toBeVisible({ timeout: 20_000 });
 
     // Once only, even with its own verifier.
     const { verifier } = JSON.parse(

@@ -15,7 +15,7 @@ test.describe("the workspace", () => {
     // Within the app, not a page load: the vault would close with one.
     const bar = page.getByRole("navigation").filter({ visible: true }).last();
     await bar.getByRole("link", { name: "即席メモ" }).click();
-    await expect(page.getByLabel("即席メモ")).toBeVisible();
+    await expect(page.getByLabel("即席メモ", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "戻る" }).click();
     await expect(page).toHaveURL(/\/app$/);
     await bar.getByRole("link", { name: "設定" }).click();
