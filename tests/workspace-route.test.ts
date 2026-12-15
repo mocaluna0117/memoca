@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { isWorkspaceSegments, moveWithinWorkspace, workspaceView } from "@/lib/workspace-route";
+import { isWorkspaceSegments, moveWithinWorkspace, workspaceRouteUp, workspaceView } from "@/lib/workspace-route";
 
 describe("workspaceView", () => {
   test("the notes and each other page of the workspace", () => {
@@ -53,5 +53,44 @@ describe("moveWithinWorkspace", () => {
     expect(moveWithinWorkspace("/app/unknown")).toBe(false);
     expect(moveWithinWorkspace("https://example.com/app/search")).toBe(false);
     expect(window.location.pathname).toBe("/app");
+  });
+
+  test("the quick note, while the workspace's route is up: there and back by the address alone", () => {
+    const down = workspaceRouteUp();
+    try {
+      window.history.replaceState(null, "", "/app?n=a");
+      const length = window.history.length;
+      expect(moveWithinWorkspace("/quick")).toBe(true);
+      expect(window.location.pathname).toBe("/quick");
+      expect(window.history.length).toBe(length + 1);
+      expect(moveWithinWorkspace("/app")).toBe(true);
+      expect(window.location.pathname).toBe("/app");
+      window.history.replaceState(null, "", "/quick");
+      expect(moveWithinWorkspace("/app?n=b", { replace: true })).toBe(true);
+      expect(window.location.pathname + window.location.search).toBe("/app?n=b");
+      expect(window.history.length).toBe(length + 2);
+      // Not to another page than the quick note's own.
+      expect(moveWithinWorkspace("/quick/more")).toBe(false);
+    } finally {
+      down();
+    }
+  });
+
+  test("the quick note's own route, the workspace's not up: the router's, each way", () => {
+    const down = workspaceRouteUp();
+    down();
+    // Let go of once only.
+    down();
+    window.history.replaceState(null, "", "/quick");
+    expect(moveWithinWorkspace("/app")).toBe(false);
+    window.history.replaceState(null, "", "/app");
+    expect(moveWithinWorkspace("/quick")).toBe(false);
+    expect(window.location.pathname).toBe("/app");
+    // Two up, one let go of: one still is.
+    const first = workspaceRouteUp();
+    const second = workspaceRouteUp();
+    first();
+    expect(moveWithinWorkspace("/quick")).toBe(true);
+    second();
   });
 });

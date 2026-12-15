@@ -124,6 +124,7 @@ import { createNote, moveNote, renameNote } from "@/lib/sync/mutations";
 import { bodyFragment, extractText } from "@/lib/sync/ydoc";
 import type { Folder } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { moveWithinWorkspace } from "@/lib/workspace-route";
 import { useCarriedFiles } from "@/components/editor/carried-files";
 import { ShareQuestion } from "@/components/notes/share-question";
 
@@ -1301,7 +1302,9 @@ function Capture({
         report();
         guideDid({ what: "quick-saved", noteId: saved, windowed });
         if (!windowed) {
-          router.replace(`/app?${new URLSearchParams({ n: saved })}`);
+          // In place where the workspace's route drew it (AppOrQuick); else the router.
+          const opened = `/app?${new URLSearchParams({ n: saved })}`;
+          if (!moveWithinWorkspace(opened, { replace: true })) router.replace(opened);
         } else {
           say({ kind: "saved", noteId: saved, folder: target.name });
           editor.current?.focus();
@@ -1486,7 +1489,7 @@ function Capture({
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => router.push("/app")}
+              onClick={() => moveWithinWorkspace("/app") || router.push("/app")}
               aria-label={t.quick.back}
             >
               <ArrowLeft className="size-5" aria-hidden />

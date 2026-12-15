@@ -9,6 +9,7 @@ import {
   type OpenedNoteMessage,
   type OpenNoteMessage,
 } from "@/lib/quick/shell";
+import { QUICK_PATH, moveWithinWorkspace } from "@/lib/workspace-route";
 
 /** The quick note's own window, as the web app opens it: one, reused. */
 const QUICK_WINDOW = {
@@ -39,7 +40,8 @@ export function useOpenQuickNote(): () => void {
       ? window.open("", QUICK_WINDOW.name, QUICK_WINDOW.features)
       : null;
     if (!opened) {
-      router.push("/quick");
+      // In place, from the workspace's route (AppOrQuick); else the router.
+      if (!moveWithinWorkspace(QUICK_PATH)) router.push(QUICK_PATH);
       return;
     }
     if (!isQuickNote(opened)) opened.location.replace(QUICK_WINDOW.url);

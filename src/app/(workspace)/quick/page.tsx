@@ -1,14 +1,9 @@
 import type { Metadata } from "next";
-import { Suspense } from "react";
-import { QuickCapture } from "@/components/notes/quick-capture";
+import { QuickPage } from "@/components/notes/quick-page";
 import { t } from "@/lib/i18n/ja";
 
 export const metadata: Metadata = { title: t.nav.quick };
 
-export default function QuickPage() {
-  return (
-    <Suspense fallback={null}>
-      <QuickCapture />
-    </Suspense>
-  );
+export default function Page() {
+  return <QuickPage />;
 }

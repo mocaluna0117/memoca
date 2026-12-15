@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { WorkspaceShell } from "@/components/shell/workspace-shell";
+import { AppOrQuick } from "@/components/shell/app-or-quick";
 
 export const metadata: Metadata = { title: "メモ" };
 
 export default function AppLayout({ children }: { children: ReactNode }) {
-  return <WorkspaceShell>{children}</WorkspaceShell>;
+  return <AppOrQuick>{children}</AppOrQuick>;
 }
