@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import {
+  acceptShare,
   editor,
   expectQuickText,
   openApp,
@@ -134,9 +135,12 @@ test.describe("the quick note", () => {
     await signUp(page);
     await page.goto("/quick");
     await writeQuick(quickField(page), "書きかけの考え");
-    // Away and back, as when another app is opened in between.
+    // Away and back, as when another app is opened in between: once it is
+    // kept (edits are written in batches, half a second apart; a page loaded
+    // again sooner than that may go before the last is).
     await page.getByRole("button", { name: "戻る" }).click();
     await expect(page).toHaveURL(/\/app$/);
+    await expect.poll(() => hasDraft(page)).toBe(true);
     await page.goto("/quick");
     await expectQuickText(quickField(page), "書きかけの考え");
 
@@ -213,6 +217,7 @@ test.describe("the quick note", () => {
     const link = "https://example.com/a";
     const query = new URLSearchParams({ title: "記事", text: `記事 ${link}`, url: link });
     await page.goto(`/quick?${query}`);
+    await acceptShare(page);
     await expectQuickText(quickField(page), `記事\n${link}`);
 
     await page.getByRole("button", { name: "保存" }).click();
