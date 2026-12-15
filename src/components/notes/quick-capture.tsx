@@ -1532,7 +1532,9 @@ function Capture({
               variant="ghost"
               size="icon"
               onClick={() => picker.current?.click()}
-              disabled={saving || question !== null}
+              // Not before the editor is there to take what is chosen (its
+              // document still being read): chosen then, it went nowhere.
+              disabled={saving || question !== null || doc === null}
               aria-label={t.quick.addImage}
             >
               <ImagePlus className="size-4" aria-hidden />
