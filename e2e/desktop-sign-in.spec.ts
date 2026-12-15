@@ -106,6 +106,9 @@ async function codeFor(page: Page, signIn: string): Promise<{ code: string; link
   // Shown only when asked for.
   await expect(page.locator("code")).toHaveCount(0);
   await page.getByRole("button", { name: "開かないときは、コードを表示" }).click();
+  // Warned first of what the code gives away.
+  await expect(page.locator("code")).toHaveCount(0);
+  await page.getByRole("button", { name: "自分のパソコンに入れるので表示する" }).click();
   const code = (await page.locator("code").textContent())!.trim();
   return { code, link };
 }
@@ -243,6 +246,7 @@ test.describe("signing the desktop shell in", () => {
     );
     await page.getByRole("button", { name: "デスクトップ版にログインする" }).click();
     await page.getByRole("button", { name: "開かないときは、コードを表示" }).click();
+    await page.getByRole("button", { name: "自分のパソコンに入れるので表示する" }).click();
     await expect(page.locator("code")).toBeVisible();
     const kept = await page.evaluate(async () => {
       const found: string[] = [];
