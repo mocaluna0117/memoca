@@ -30,3 +30,66 @@ describe("signing the desktop shell in", () => {
     expect(plugin("one-time-token")).toBeUndefined();
   });
 });
+
+describe("renewing a session", () => {
+  /**
+   * Better Auth as this deployment sets its sessions up, on a store of its
+   * own, with every session due for renewal a moment after it is made.
+   */
+  async function signedIn() {
+    const { betterAuth } = await import("better-auth/minimal");
+    const { memoryAdapter } = await import("better-auth/adapters/memory");
+    const store = { user: [], session: [], account: [], verification: [] } as Record<string, unknown[]>;
+    const base = "http://localhost:3000";
+    const auth = betterAuth({
+      baseURL: base,
+      secret: "a-secret-only-for-this-test-0123456789abcdef",
+      database: memoryAdapter(store),
+      emailAndPassword: { enabled: true, requireEmailVerification: false },
+      session: { ...createAuth({} as never).options.session, expiresIn: 3600, updateAge: 1 },
+      logger: { disabled: true },
+    });
+    const made = await auth.handler(
+      new Request(`${base}/api/auth/sign-up/email`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: base },
+        body: JSON.stringify({ email: "someone@example.com", password: "password-1234", name: "someone" }),
+      }),
+    );
+    const cookie = made.headers
+      .getSetCookie()
+      .map((each) => each.split(";")[0])
+      .join("; ");
+    const expiry = () => (store.session[0] as { expiresAt: Date }).expiresAt.getTime();
+    const ask = (path: string, init: RequestInit = {}) =>
+      auth.handler(
+        new Request(`${base}/api/auth${path}`, {
+          ...init,
+          headers: { cookie, origin: base, ...(init.body ? { "content-type": "application/json" } : {}) },
+        }),
+      );
+    const sessionCookie = (response: Response) =>
+      response.headers.getSetCookie().some((each) => each.startsWith("better-auth.session_token="));
+    // Past updateAge: due for renewal.
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    return { ask, expiry, sessionCookie };
+  }
+
+  test("is left to the page: a check made in a render, whose cookies go nowhere, renews nothing", async () => {
+    const { ask, expiry, sessionCookie } = await signedIn();
+    const before = expiry();
+    // As the render's token request does, behind the same session middleware.
+    const render = await ask("/list-sessions");
+    expect(render.status).toBe(200);
+    expect(expiry()).toBe(before);
+    expect(sessionCookie(render)).toBe(false);
+
+    // The page's own check is told it is due, and its renewal sets the cookie.
+    const page = await ask("/get-session");
+    expect(((await page.json()) as { needsRefresh?: boolean }).needsRefresh).toBe(true);
+    const renewed = await ask("/get-session", { method: "POST", body: "{}" });
+    expect(renewed.status).toBe(200);
+    expect(expiry()).toBeGreaterThan(before);
+    expect(sessionCookie(renewed)).toBe(true);
+  });
+});

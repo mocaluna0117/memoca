@@ -46,6 +46,18 @@ export const createAuth = (ctx: GenericCtx<DataModel>) =>
     account: {
       accountLinking: { enabled: true, trustedProviders: ["google"] },
     },
+    session: {
+      // A session is renewed (its expiry, and its cookie's) only when the
+      // page asks for it, by a POST its session hook makes on being told it
+      // is due: never by a GET. The server's render of each page asks for a
+      // token first (src/lib/auth/server.ts), which renewed the session, but
+      // a render cannot set a cookie, so the renewed one never reached the
+      // browser, and the page's own check after it found nothing left to
+      // renew. The cookie ran out a week after it was last set, however
+      // often the app was opened: a home-screen app, opened afresh each
+      // time, was signed out every so often.
+      deferSessionRefresh: true,
+    },
     // A sign-in that fails goes back to the page it started from (the
     // client's errorCallbackURL), or here when that is no longer known.
     onAPIError: { errorURL: signInErrorURL(siteUrl) },
